@@ -1,10 +1,10 @@
 # `repo-query` command
 
-`repo-query` answers a specific question: **Does an RPM in the specified distribution, repository and architecture provide this Go package import path?** A Provider is the RPM package that provides the requested Go package capability.
+`repo-query` answers a specific question: **Does an RPM package in the specified distribution, repository and architecture provide this Go package import path?** A Provider is an RPM package that provides the requested Go package capability.
 
 ## The simplest query
 
-Specify the distribution, repository URL, architecture and the full Go package capability to check:
+First specify the distribution, repository URL, architecture and the full Go package capability to check:
 
 ```bash
 go2spec repo-query \
@@ -16,7 +16,7 @@ go2spec repo-query \
 
 `go(aead.dev/mem)` is a capability. It represents a Go package import path provided by an RPM.
 
-You can query several capabilities at once:
+You can query several capabilities in one command:
 
 ```bash
 go2spec repo-query \
@@ -28,7 +28,7 @@ go2spec repo-query \
   'go(golang.org/x/sys/unix)'
 ```
 
-`--repository` can be an HTTPS repository root URL. You can also specify a repository name and pass its URL separately:
+`--repository` can be an HTTPS repository root URL. You can also provide a repository name and pass its URL separately:
 
 ```bash
 go2spec repo-query \
@@ -43,7 +43,7 @@ go2spec repo-query \
 
 ## Check dependencies from a generated spec
 
-`--spec` reads the literal Go `BuildRequires` (packages needed to build) and `Requires` (packages needed after installation) from the spec, then queries them for the architecture you specify:
+`--spec` reads the Go `BuildRequires` (packages needed at build time) and `Requires` (packages needed after installation) written in the spec, then queries them for the architecture you specify.
 
 ```bash
 go2spec repo-query \
@@ -65,20 +65,20 @@ go2spec repo-query \
   --format text
 ```
 
-Here `0:0.2.0` is an RPM EVR: `0` is the Epoch and `0.2.0` is the Version. The tool compares RPM Provide versions only when you explicitly provide `--require`. A Go Module version cannot be used directly as an RPM version.
+Here `0:0.2.0` is an RPM EVR: `0` is the Epoch and `0.2.0` is the Version. The tool compares an RPM Provide EVR only when `--require` is explicitly supplied. A Go Module version cannot be used directly as an RPM version.
 
-## Read the results
+## How to read the result
 
 Common statuses are:
 
 | Status | Meaning for users |
 |---|---|
 | `satisfied` | An exact Provider was found and meets the RPM version requirement you specified. |
-| `present-no-version-requirement` | A Provider was found, but you did not request an RPM version comparison; this only means “present.” |
+| `present-no-version-requirement` | A Provider was found; you did not request an RPM version comparison, so this only means “present.” |
 | `version-insufficient` | There is one Provider, but it does not meet the explicit RPM version requirement. |
 | `missing` | No exact capability was found among packages for the selected architecture or `noarch`. |
-| `multiple-providers` | Multiple Providers were found. The tool does not choose one; JSON `provider_checks` lists the version result for each. |
-| `unknown` | The tool cannot safely decide—for example, version data is incomplete, the RPM comparator is unavailable, or a spec condition/macro cannot be parsed. Check the report's `reason`. |
+| `multiple-providers` | Multiple Providers were found. The tool will not choose one; JSON `provider_checks` lists the version result for each. |
+| `unknown` | The tool cannot safely decide, for example because version data is incomplete, the RPM comparator is unavailable, or a spec condition/macro cannot be parsed. Check the report's `reason`. |
 
 Example text output:
 
@@ -92,11 +92,11 @@ Architecture: x86_64
   provider: go-aead-dev-mem.noarch EVR=0.2.0-3.28.or provide=0.2.0 ...
 ```
 
-This output is illustrative; the actual Provider and version depend on the repository snapshot you query. **`present-no-version-requirement` does not confirm version compatibility.** `missing` means only that no matching capability was found in the selected repository snapshot and architecture; it does not mean the upstream Go Module does not exist.
+The example only shows the output format; the actual Provider and version depend on the repository snapshot you query. **`present-no-version-requirement` does not confirm version compatibility.** `missing` only means that no matching capability was found in the selected repository snapshot and architecture; it does not mean the upstream Go Module does not exist.
 
 ## Optional: verify the repository signature
 
-If the distribution signs its repository metadata, provide a local keyring that you already trust and require signature verification:
+If the distribution provides repository signatures, pass a local keyring already trusted by the maintainer and require verification:
 
 ```bash
 go2spec repo-query \
@@ -108,17 +108,17 @@ go2spec repo-query \
   'go(aead.dev/mem)'
 ```
 
-The keyring should come from a distribution source you trust; go2spec does not download or automatically trust remote keys. Without `--require-signature`, the result says `signature-not-requested`; you must not treat that as proof that the repository origin was authenticated.
+The keyring should come from a distribution source you trust; go2spec does not download or automatically trust remote keys. Without `--require-signature`, the result says `signature-not-requested`; it cannot be used to claim that the repository origin was authenticated.
 
-## Output format and reproducibility
+## Result format and reproducibility
 
 - The default `--format text` is intended for people; use `--format json` for scripts.
 - The report records the distribution, repository URL, architecture, repomd revision/hash, primary metadata checksums/sizes and signature state.
 - JSON dependencies and Providers have stable ordering, so results for the same inputs can be compared.
 
-## Optional: record the source Go Module version
+## Optional: record a Go Module source version
 
-`--module-require` associates the source Go Module version with a package query. It does not convert the Go version to an RPM version. Use it together with a capability or version query:
+`--module-require` associates a Go Module source version with the package query; it does not convert the Go version to an RPM version. Use it together with a capability/version query:
 
 ```bash
 go2spec repo-query \
@@ -130,12 +130,16 @@ go2spec repo-query \
   --format json
 ```
 
-If you specify different versions for the same Module path, the tool reports a conflict instead of choosing one based on argument order.
+If different versions are specified for the same Module path, the tool reports a conflict instead of choosing one based on argument order.
 
-## How `--spec` is parsed
+## `--spec` parsing scope
 
-For `--spec`, the command reads literal `BuildRequires` and `Requires` for the specified `--arch`. Simple `%ifarch` and `%ifnarch` conditions—including comma- or whitespace-separated architecture lists—and `%else` branches are evaluated for the target architecture.
+For `--spec`, the command processes literal `BuildRequires` and `Requires` for the specified `--arch`. Simple `%ifarch`, `%ifnarch`, comma- or whitespace-separated architecture lists, and `%else` branches are evaluated for the target architecture.
 
-The tool does not execute RPM macros or fully expand a spec. Macro-based dependencies and conditions such as ordinary `%if` that cannot be evaluated safely are reported as `unknown` and cause a non-zero exit.
+The tool does not execute RPM macros or fully expand a spec. Macro-based dependencies and ordinary `%if` conditions that cannot be safely evaluated are reported as `unknown` and cause a non-zero exit.
 
-The command reads the repository's RPM-MD `primary` package listing; it does not download individual RPMs. It looks up full package capabilities and considers only binary packages for the target architecture and `noarch`. Primary package metadata is supported in XML and gzip formats. A compressed checksum and size are required; if the repository provides `open-checksum` or `open-size`, they are verified. Decompression remains size-limited if either field is absent.
+`repo-query` reads the repository's RPM-MD `primary` package listing (it does not download individual RPMs), matches full package capabilities, and considers only binary packages for the target architecture and `noarch`. The package listing currently supports XML and gzip formats; other formats produce an explicit error. A compressed checksum and size are required; if the repository provides `open-checksum` or `open-size`, those are verified, and decompression remains size-limited when either field is absent.
+
+## Recorded signed-repository snapshot
+
+A historical openRuyi query on 2026-11-03 verified signatures for both `x86_64` and `riscv64`. The [validation record and JSON evidence](../../validation/repo-query-openruyi-2026-11-03.en.md) preserve the snapshot identities and exact provider results. They describe those dated snapshots only; rerun the query for current repository state.

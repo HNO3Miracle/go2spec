@@ -5,7 +5,7 @@
 
 `pack` generates an RPM spec draft and a source archive from a Go import path.
 
-**This command creates a starting point for further maintenance, not a final package ready to submit. Review the generated spec before submitting it to openRuyi or building it.**
+**This command creates a starting point for further maintenance, not a final package ready for direct submission. Review the generated spec before submitting it to openRuyi or building it.**
 
 ## Usage
 
@@ -23,24 +23,24 @@ go2spec pack golang.org/x/net
 
 ```text
 -git_revision <rev>
-    Check out a Git revision, such as a tag, branch or commit
+    Check out a specified Git revision, such as a tag, branch or commit
 
 -force_prerelease
     Package HEAD or tip instead of preferring the latest tag
 
 -type <type>
-    Select library, program, library+program or program+library
+    Select the package type: library, program, library+program or program+library
 
 -program_package_name <name>
-    Override the program package name and, when appropriate, the source package name
+    Override the program package name, and the source package name where applicable
 
 -allow_unknown_hoster
-    Allow an unknown hoster when generating the package name; review the result manually
+    Allow an unknown hoster for package-name generation; review the result manually
 ```
 
 ## Output
 
-A successful run creates these files in the current directory:
+After a successful run, the current directory contains:
 
 - `<package-name>/`, the package working directory
 - `<package-name>/<package-name>.spec`, the generated RPM spec draft
@@ -52,16 +52,16 @@ If the target package directory already exists and is not empty, go2spec stops t
 
 - `library`, for Go library modules
 - `program`, for command packages whose root package is `main`
-- `library+program`, for projects that ship both libraries and command subpackages
+- `library+program`, for projects that ship both library files and command subpackages
 - `program+library`, for program-first projects that also need a library subpackage
 
 If `-type` is omitted, go2spec infers the type from pkg.go.dev package metadata and local `go list` output.
 
-## Combine independently released Modules into one RPM
+## Select separate releases for multiple Modules and combine them into one RPM
 
-Use `-combine` to enable the *Independent releases* mode: **each Module uses its own selected release and corresponding source, and the selected Modules are combined into one RPM.**
+Use `-combine` to explicitly enable the new *Independent releases* mode: **each Module uses its own selected release and corresponding source, and the selected Modules are finally combined into one RPM.**
 
-Each Module uses its specified version and corresponding Go Module Proxy Source; the Modules do not need to share a repository snapshot.
+Each Module uses its specified version and corresponding Go Module Proxy Source; the Modules no longer share one repository snapshot.
 
 ```bash
 # The following paths are examples; replace them with real Modules and versions.
@@ -76,24 +76,55 @@ go2spec pack \
 
 | Flag | Meaning |
 |---|---|
-| `-combine <import-root>` | Common installation path and auto-Provides scan root; the root itself does not need a Go package. |
-| `-url <project-homepage>` | Upstream project homepage written to `URL`; required when Modules come from multiple repositories or the homepage cannot be inferred reliably. |
+| `-combine <import-root>` | Common installation path and auto-Provides scan root; the root itself does not need to contain a Go package. |
+| `-url <project-homepage>` | Upstream project homepage written to the spec's `URL`; required across repositories or when it cannot be inferred reliably. |
 | `-package_name <name>` | Explicit RPM package name; required in combine mode. |
 | `-package_version <version>` | Explicit RPM `Version`, without Epoch/Release, kept separate from the Module versions. |
 | `-license <expression>` | Optional license expression reviewed by the maintainer and covering **all** selected sources; actual license files are still required. |
 
-Before choosing the `module@version` inputs, maintainers can analyze a project pinned to a specific version:
+Before deciding which `module@version` inputs to use, maintainers can analyze a project pinned to a specific version:
 
 ```bash
 go2spec module-select --format text github.com/Azure/azure-sdk-for-go/sdk/azidentity@v1.8.1
 ```
 
-This command analyzes dependencies to assist Module selection. See the [Module Select guide](module-select.en.md) for details. Review the usage evidence and Go-selected versions, then explicitly pass the final chosen sources to `pack -combine`.
+This command performs dependency analysis to help select Modules. See the [Module Select guide](module-select.en.md) for details. After reviewing each candidate's usage evidence and Go-selected version, pass the final selected Sources explicitly to `pack -combine`.
 
 Each argument must be a complete `module@canonical-version`. Branches, `latest`, commits without a version, duplicate Module paths (even at different versions), path-major mismatches, and Modules outside the common root are rejected.
 
-### License, dependencies and build review
+### Source, versions and output
 
-Without `-license`, go2spec retrieves metadata for each **pinned Module version** and checks the detected license-file contents (normalizing CRLF only). Missing or inconsistent contents are errors. Use `-license` only after reviewing the licenses for all selected sources. `LICENSE`, `LICENCE`, `COPYING`, `NOTICE`, and filename variants using dots, hyphens or underscores are recognized; each Module's licenses are placed in a separate subdirectory to prevent files such as `LICENSE` from overwriting one another.
+After a successful run, the output directory contains only the spec. Module ZIPs are downloaded and verified in a local temporary directory, not submitted to the packaging repository. Each `SourceN` points to a fixed-version Go Module Proxy ZIP and has a corresponding `#!RemoteAsset: sha256:...` directive immediately above it. The OBS source service downloads and verifies these Sources during source preparation; the RPM build does not access the network. Source numbers are ordered by Module path, independently of argument order.
 
-Dependency analysis scans imports separately for Linux `amd64` and `riscv64`, using the local Go command's release/tool build tags and baseline CPU features. Custom `GOFLAGS` and `GOEXPERIMENT` are cleared. For a noarch combined RPM, the library-package, BuildRequires and Requires sets must match across both architectures; any difference is an error. Dependencies used only by tests, commands or examples go into BuildRequires; if a shipped library also needs them, they go into Requires.
+Downloads use an isolated Go module cache, `GOWORK=off` and `GOTOOLCHAIN=local`, while preserving the user's Go proxy and checksum settings. go2spec checks the downloaded Module identity, `.info`, Module declaration and the ZIP's `go.mod`, then validates the ZIP structure. Before emitting a public `SourceN`, it fetches the ZIP served by that Source URL and compares its original bytes with the locally verified ZIP. Generation fails if their hashes differ. SHA256 pins the bytes; it is not independent authentication of the upstream publisher. Source trust still depends on the configured Go proxy and checksum settings.
+
+Private Modules matched by `GOPRIVATE`, `GONOPROXY` or `GONOSUMDB` cannot use this mode's public Go Proxy `SourceN` URLs; specifying `-license` does not bypass this restriction. The tool does not send private Module paths to the public license metadata service. The initial version does not provide a private Source workflow.
+
+The canonical Go Module version and its RPM version mapping are recorded separately in the spec. Stable releases drop the `v`; prereleases use RPM `~`. A pseudo-version's snapshot date is the packaging date, not the commit time. `+incompatible` remains part of the Go Module identity but is omitted from the RPM version text. Go-version conversion is not guaranteed to be lossless or order-preserving; unsupported prerelease labels and snapshot formats fail explicitly rather than being silently rewritten.
+
+The spec is published only after every input Source is verified. Existing output paths, including empty directories, are never overwritten. On Linux, if the kernel and filesystem support `RENAME_NOREPLACE`, the complete output directory is published by atomic rename; failures clean up private temporary source data. After interruption, cleanup is limited to unused staging directories carrying go2spec's ownership marker. This guarantees atomic directory publication, not explicitly crash-durable filesystem persistence; non-Linux platforms reject this publication flow. A leftover directory without a final spec is not a complete result.
+
+### Initial support boundaries
+
+- Each selected Module ZIP must contain a real `go.mod`, and the local Go toolchain must be sufficiently new. The tool does not download a toolchain or fabricate a `go.mod` for older Modules.
+- `replace`/`exclude`, nested `go.mod` files without an explicit mapping, parent/child Source ownership conflicts, source-provided `.goipath` markers, and enabled Cgo files whose native dependencies cannot be safely inferred are rejected; these cases require manual packaging.
+- Only conservative ordinary-file ZIPs are accepted. Symlinks, special permissions, path traversal, mismatched local/central headers, and extra fields that could make Go and system `unzip` interpret paths or file types differently are rejected.
+- The target build environment requires `go-rpm-macros >= 0.3`, Go, coreutils and unzip. Spec generation or a local layout test is not acceptance.
+
+### Native RPM acceptance
+
+In the target RPM build environment, use the installed `go-rpm-macros >= 0.3` package after verifying its installed files, run `rpmbuild -ba` on the unmodified generated spec, and allow `%check` to run normally. Do not use `--nodeps`, `--nocheck`, locally source-loaded macros or a substitute rpmdb to bypass acceptance. At minimum, check on `x86_64` and `riscv64` that:
+
+- OBS source service downloads and verifies every fixed Source with its `#!RemoteAsset`; the RPM build does not access the network.
+- The number and Name, Version, Release and Arch of the owning binary RPMs match expectations.
+- The RPM payload matches the expected files extracted from every fixed Source; the `.goipath` marker set and bytes are correct and belong to the intended RPM.
+- Each `go(import/path)` capability in the RPM header has the correct Module version; undelivered source, command, example or test-only packages do not produce fictitious capabilities.
+- `%check` and fixture tests actually pass; all license files are retained, with no overwritten, missing or unexpected files.
+
+These records are part of the current validation boundaries. Historical roadmap, task response and repository-snapshot results are kept in the [`validation` archive](../../validation/README.md); they do not describe the current branch or official release status.
+
+### Licenses, dependencies and build review
+
+Without `-license`, metadata is retrieved for each **pinned Module version**, and the contents of every detected license file are checked (with CRLF normalization only). Missing or inconsistent files are errors. Use `-license` only after manually reviewing the licenses for all source code. `LICENSE`, `LICENCE`, `COPYING`, `NOTICE`, and filename variants with dots, hyphens or underscores are recognized; each Module's licenses are placed in a separate subdirectory to prevent multiple `LICENSE` files from overwriting one another.
+
+Dependency analysis scans Linux `amd64` and `riscv64` imports separately, using the local Go command's release/tool build tags and baseline CPU features, while clearing custom `GOFLAGS` and `GOEXPERIMENT`. For a noarch combined package, the library-package, BuildRequires and Requires sets for both architectures must match; any architecture difference fails explicitly. Dependencies used only by tests, commands or examples go into BuildRequires; if a delivered library also needs them, they go into Requires.

@@ -92,7 +92,36 @@ go2spec module-select --format text github.com/Azure/azure-sdk-for-go/sdk/aziden
 
 每个参数必须是完整的 `module@canonical-version`。拒绝 branch、`latest`、不带版本的 commit、重复 module path（即使版本不同）、major 与路径不匹配、以及共同根之外的 module。
 
+### 源码、版本与输出
 
+成功生成后，输出目录只包含 `<package-name>.spec`；Module ZIP 在本地临时目录下载和验证，不作为提交到打包仓库的文件。每个 `SourceN` 都指向固定版本的 Go Module Proxy ZIP，并带有对应的 `#!RemoteAsset: sha256:...`。OBS source service 在源码准备阶段下载这些 Source 并校验 hash；RPM 构建阶段不联网。Source 按 Module path 排序编号，不受命令参数顺序影响。
+
+下载使用隔离的 Go module cache、`GOWORK=off`、`GOTOOLCHAIN=local`，并保留用户配置的 Go proxy 和校验设置。go2spec 校验下载结果的 Module 身份、`.info`、Module 声明和 ZIP 中的 `go.mod`，再验证 ZIP 结构；生成公开 `SourceN` 前，还会重新取得该 Source URL 实际提供的 ZIP，并与本地验证过的 ZIP 原始字节比较。若两处原始字节 hash 不同，生成失败。SHA256 固定的是字节，不等于独立的上游发布身份认证；来源信任仍依赖 Go proxy/checksum 配置。
+
+命中 `GOPRIVATE`、`GONOPROXY` 或 `GONOSUMDB` 的私有 Module 不能使用本模式的公开 Go Proxy `SourceN` URL；即使指定 `-license` 也不能绕过。工具不会将这些私有路径发送给公开许可证元数据服务。首版尚未提供私有 Source 工作流。
+
+Spec 中的 canonical Go Module 版本与 RPM 版本映射分开记录。正式版本去掉 `v`，预发布版本转换为 RPM `~`；pseudo-version 的 snapshot 日期使用本次打包日期，不使用 commit 时间。`+incompatible` 保留在 Go Module 身份中，不写入 RPM 版本文本。Go 版本转换不保证普遍无损或保序；不支持的预发布标签和 snapshot 格式会明确报错，不会静默改写。
+
+所有输入 Source 验证成功后才发布 spec。已存在的输出路径（包括空目录）一律拒绝覆盖。Linux 上如果内核和文件系统支持 `RENAME_NOREPLACE`，完整输出目录会通过原子 rename 发布；出错时清理私有临时源码。中断后仅清理带 go2spec 所有权标记、且未被其他进程使用的 staging 目录。此保证针对目录发布的原子性，不代表已显式保证文件系统断电持久性；非 Linux 平台拒绝此发布流程。没有最终 spec 的残留目录不能作为完整结果使用。
+
+### 首版支持边界
+
+- 所选 Module ZIP 必须包含真实 `go.mod`，本地 Go 工具链版本必须足够；工具不会自动下载工具链，也不会为旧版 Module 伪造 `go.mod`。
+- 拒绝 `replace`/`exclude`、没有明确映射的 nested `go.mod`、父子 Source 归属冲突、源码自带 `.goipath` marker，以及无法安全推断原生依赖的启用状态 Cgo 文件。此类情况需人工打包。
+- 只接受保守的普通文件 ZIP 格式；符号链接、特殊权限、越界路径、local/central header 不一致，以及可能让 Go 与系统 `unzip` 对路径/类型产生不同解释的 extra field 都会被拒绝。
+- 目标构建环境需要 `go-rpm-macros >= 0.3`、Go、coreutils 和 unzip。生成 spec 或通过本地布局测试不等于验收通过。
+
+### 原生 RPM 验收
+
+必须在目标 RPM 构建环境中，使用已安装且完整性验证通过的 `go-rpm-macros >= 0.3`，对原样生成的 spec 执行 `rpmbuild -ba` 并正常运行 `%check`。不得使用 `--nodeps`、`--nocheck`、本地源码加载的宏或替代 rpmdb 绕过验收。至少在 `x86_64` 和 `riscv64` 检查：
+
+- OBS source service 下载并校验每个带 `#!RemoteAsset` 的固定 Source；构建阶段不联网。
+- 生成的 owning binary RPM 数量、Name、Version、Release 和 Arch 符合预期。
+- RPM payload 与每个固定 Source 解包后的预期文件逐项一致；`.goipath` marker 的集合和字节正确，并落在正确的 RPM 中。
+- RPM header 中每个 `go(import/path)` capability 的 Module 版本正确；未交付源码、命令、example 或 test-only package 不产生虚构 capability。
+- `%check` 和样本测试实际通过；许可证文件均保留，未出现文件覆盖、遗漏或意外文件。
+
+这些记录属于当前验证边界的一部分。历史路线、任务回应和仓库快照结果保存在 [`validation` 归档](../../validation/README.zh.md)，不代表当前分支或官方发行状态。
 
 ### 许可证、依赖与构建审查
 

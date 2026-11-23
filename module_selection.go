@@ -6,7 +6,9 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	goversion "go/version"
 	"io"
+	"net/url"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -29,7 +31,24 @@ const (
 	moduleSelectionMaxPackages     = 250000
 )
 
-var fullCommitIDPattern = regexp.MustCompile(`^[0-9a-f]{40}$`)
+var (
+	fullCommitIDPattern                  = regexp.MustCompile(`^[0-9a-f]{40}$`)
+	moduleSelectionURLPattern            = regexp.MustCompile(`(?i)\b(?:https?|file)://[^\s"'<>]+`)
+	moduleSelectionSecretPattern         = regexp.MustCompile(`(?i)\b(password|passwd|token|secret|client[_-]?secret|api[_-]?key|access[_-]?token|authorization|access[_-]?key|sig|signature)=([^&\s]+)`)
+	moduleSelectionANSIPattern           = regexp.MustCompile(`\x1b\[[0-?]*[ -/]*[@-~]`)
+	moduleSelectionSourcePositionPattern = regexp.MustCompile(`[^\s:]+\.go:\d+(?::\d+)?:`)
+	moduleSelectionSensitiveURLKeys      = map[string]bool{
+		"access-key": true, "access_key": true,
+		"access-token": true, "access_token": true,
+		"api-key": true, "api_key": true, "apikey": true,
+		"auth": true, "authorization": true, "bearer": true,
+		"client-secret": true, "client_secret": true, "credential": true,
+		"key": true, "password": true, "passwd": true, "secret": true,
+		"sig": true, "signature": true, "token": true,
+		"x-amz-credential": true, "x-amz-security-token": true, "x-amz-signature": true,
+		"x-goog-credential": true, "x-goog-signature": true,
+	}
+)
 
 type moduleSelectionRequest struct {
 	Path          string `json:"path"`
@@ -39,14 +58,16 @@ type moduleSelectionRequest struct {
 }
 
 type moduleSelectionGraphModule struct {
-	Path     string `json:"path"`
-	Version  string `json:"version"`
-	Main     bool   `json:"main,omitempty"`
-	Indirect bool   `json:"indirect,omitempty"`
-	Replace  *struct {
-		Path    string `json:"path"`
-		Version string `json:"version"`
-	} `json:"replace,omitempty"`
+	Path      string   `json:"Path"`
+	Version   string   `json:"Version"`
+	Main      bool     `json:"Main,omitempty"`
+	Indirect  bool     `json:"Indirect,omitempty"`
+	GoVersion string   `json:"GoVersion,omitempty"`
+	Retracted []string `json:"Retracted,omitempty"`
+	Replace   *struct {
+		Path    string `json:"Path"`
+		Version string `json:"Version"`
+	} `json:"Replace,omitempty"`
 }
 
 type moduleSelectionGoPackage struct {
@@ -85,17 +106,21 @@ type moduleSelectionCandidate struct {
 	DeclaredRequirement   string                                `json:"declared_requirement,omitempty"`
 	RequirementDirectness string                                `json:"requirement_directness"`
 	SelectedVersion       string                                `json:"selected_version"`
+	GoVersion             string                                `json:"go_version,omitempty"`
+	RequiresNewerGo       bool                                  `json:"requires_newer_go,omitempty"`
+	Retracted             []string                              `json:"retracted,omitempty"`
 	Usage                 []string                              `json:"usage"`
 	Architectures         []moduleSelectionArchitectureEvidence `json:"architectures,omitempty"`
 }
 
 type moduleSelectionReport struct {
-	Schema        int                        `json:"schema"`
-	Project       moduleSelectionRequest     `json:"project"`
-	PackageScope  []string                   `json:"package_scope"`
-	Architectures []string                   `json:"architectures"`
-	Candidates    []moduleSelectionCandidate `json:"candidates"`
-	Notes         []string                   `json:"notes"`
+	Schema           int                        `json:"schema"`
+	Project          moduleSelectionRequest     `json:"project"`
+	ProjectGoVersion string                     `json:"project_go_version,omitempty"`
+	PackageScope     []string                   `json:"package_scope"`
+	Architectures    []string                   `json:"architectures"`
+	Candidates       []moduleSelectionCandidate `json:"candidates"`
+	Notes            []string                   `json:"notes"`
 }
 
 type moduleSelectionUse struct {
@@ -189,18 +214,109 @@ func runModuleSelectionGo(ctx context.Context, dir string, env []string, outputL
 	stderr := &boundedOutput{limit: 1 << 20}
 	cmd.Stdout, cmd.Stderr = stdout, stderr
 	if err := cmd.Run(); err != nil {
+		diagnostic := moduleSelectionCommandDiagnostic(stdout.buffer.Bytes(), stderr.buffer.Bytes())
 		if ctx.Err() != nil {
-			return nil, fmt.Errorf("go %s timed out or was canceled", args[0])
+			return nil, moduleSelectionCommandError(args, "timed out or was canceled", diagnostic)
 		}
 		if stdout.exceeded || stderr.exceeded {
-			return nil, fmt.Errorf("go %s output exceeded configured safety limit", args[0])
+			return nil, moduleSelectionCommandError(args, "output exceeded configured safety limit", diagnostic)
 		}
-		return nil, fmt.Errorf("go %s failed; check the pinned project and Go module network configuration", args[0])
+		return nil, moduleSelectionCommandError(args, "failed", diagnostic)
 	}
 	if stdout.exceeded || stderr.exceeded {
-		return nil, fmt.Errorf("go %s output exceeded configured safety limit", args[0])
+		return nil, moduleSelectionCommandError(args, "output exceeded configured safety limit", summarizeModuleSelectionDiagnostic(stderr.buffer.String()))
 	}
 	return bytes.Clone(stdout.buffer.Bytes()), nil
+}
+
+func moduleSelectionCommandDiagnostic(stdout, stderr []byte) string {
+	var summaries []string
+	if packageFailure := summarizeModuleSelectionPackageFailure(stdout); packageFailure != "" {
+		summaries = append(summaries, packageFailure)
+	}
+	if stderrSummary := summarizeModuleSelectionDiagnostic(string(stderr)); stderrSummary != "" {
+		summaries = append(summaries, stderrSummary)
+	}
+	return summarizeModuleSelectionDiagnostic(strings.Join(summaries, " | "))
+}
+
+func summarizeModuleSelectionPackageFailure(data []byte) string {
+	decoder := json.NewDecoder(bytes.NewReader(data))
+	for {
+		var pkg moduleSelectionGoPackage
+		if err := decoder.Decode(&pkg); err != nil {
+			return ""
+		}
+		if err := moduleSelectionPackageDiagnostic(pkg); err != nil {
+			return err.Error()
+		}
+	}
+}
+
+func moduleSelectionCommandError(args []string, summary, diagnostic string) error {
+	command := "go"
+	if len(args) != 0 {
+		command += " " + args[0]
+	}
+	if diagnostic == "" {
+		return fmt.Errorf("%s %s; check the pinned project and Go module network configuration", command, summary)
+	}
+	return fmt.Errorf("%s %s: %s", command, summary, diagnostic)
+}
+
+func sanitizeModuleSelectionURL(raw string) string {
+	trimmed := strings.TrimRight(raw, ".,;:)]}")
+	suffix := raw[len(trimmed):]
+	u, err := url.Parse(trimmed)
+	if err != nil {
+		return "[URL redacted]" + suffix
+	}
+	if u.User != nil {
+		return "[credential-bearing URL redacted]" + suffix
+	}
+	for key := range u.Query() {
+		if moduleSelectionSensitiveURLKeys[strings.ToLower(key)] {
+			return "[credential-bearing URL redacted]" + suffix
+		}
+	}
+	return raw
+}
+
+func summarizeModuleSelectionDiagnostic(raw string) string {
+	cleaned := moduleSelectionANSIPattern.ReplaceAllString(raw, "")
+	cleaned = moduleSelectionURLPattern.ReplaceAllStringFunc(cleaned, sanitizeModuleSelectionURL)
+	cleaned = moduleSelectionSecretPattern.ReplaceAllString(cleaned, "$1=[redacted]")
+	lines := strings.Split(cleaned, "\n")
+	var normalized []string
+	for _, line := range lines {
+		line = strings.Join(strings.Fields(line), " ")
+		line = strings.Trim(line, " \t\r:;")
+		if line != "" {
+			normalized = append(normalized, line)
+		}
+	}
+	var summary []string
+	positionedLine := -1
+	for i, line := range normalized {
+		if moduleSelectionSourcePositionPattern.MatchString(line) {
+			positionedLine = i
+			break
+		}
+	}
+	if positionedLine >= 0 {
+		summary = append(summary, normalized[positionedLine])
+	}
+	for i, line := range normalized {
+		if i == positionedLine || len(summary) == 2 {
+			continue
+		}
+		summary = append(summary, line)
+	}
+	result := strings.Join(summary, " | ")
+	if len(result) > 600 {
+		result = result[:600] + "..."
+	}
+	return result
 }
 
 func validateModuleSelectionResolvedPin(request moduleSelectionRequest, version string, origins ...*moduleOrigin) error {
@@ -373,6 +489,41 @@ func decodeModuleSelectionModules(data []byte) ([]moduleSelectionGraphModule, er
 	return modules, nil
 }
 
+func moduleSelectionPackageDiagnostic(pkg moduleSelectionGoPackage) error {
+	if pkg.Error != nil && pkg.Error.Err != "" {
+		return moduleSelectionPackageLoadError(pkg.ImportPath, pkg.Error.Pos, pkg.Error.Err, pkg.Error.ImportStack)
+	}
+	if len(pkg.DepsErrors) != 0 {
+		failure := pkg.DepsErrors[0]
+		return moduleSelectionPackageLoadError(pkg.ImportPath, failure.Pos, failure.Err, failure.ImportStack)
+	}
+	if pkg.Incomplete {
+		return moduleSelectionPackageLoadError(pkg.ImportPath, "", "package is marked incomplete", nil)
+	}
+	return nil
+}
+
+func moduleSelectionPackageLoadError(importPath, position, reason string, importStack []string) error {
+	context := "Go package analysis"
+	if importPath != "" {
+		context = fmt.Sprintf("Go package %q", summarizeModuleSelectionDiagnostic(importPath))
+	}
+	if position != "" {
+		context += " at " + summarizeModuleSelectionDiagnostic(position)
+	}
+	diagnostic := summarizeModuleSelectionDiagnostic(reason)
+	if diagnostic == "" {
+		diagnostic = "package loading failed"
+	}
+	if len(importStack) != 0 {
+		stack := summarizeModuleSelectionDiagnostic(strings.Join(importStack, " <- "))
+		if stack != "" {
+			diagnostic += " (import stack: " + stack + ")"
+		}
+	}
+	return fmt.Errorf("%s: %s", context, diagnostic)
+}
+
 func decodeModuleSelectionPackages(data []byte) ([]moduleSelectionGoPackage, error) {
 	decoder := json.NewDecoder(bytes.NewReader(data))
 	var packages []moduleSelectionGoPackage
@@ -383,11 +534,11 @@ func decodeModuleSelectionPackages(data []byte) ([]moduleSelectionGoPackage, err
 		} else if err != nil {
 			return nil, fmt.Errorf("decode Go package analysis: %w", err)
 		}
-		if current.Error != nil && current.Error.Err != "" {
-			return nil, fmt.Errorf("Go package analysis reported an error for the pinned project")
+		if err := moduleSelectionPackageDiagnostic(current); err != nil {
+			return nil, err
 		}
-		if current.Incomplete || len(current.DepsErrors) != 0 {
-			return nil, fmt.Errorf("Go package analysis is incomplete for the pinned project")
+		if current.ImportPath == "" {
+			return nil, fmt.Errorf("Go package analysis returned a package record without ImportPath")
 		}
 		packages = append(packages, current)
 		if len(packages) > moduleSelectionMaxPackages {
@@ -406,6 +557,36 @@ func moduleSelectionRequirements(parsed *modfile.File) map[string]moduleSelectio
 		requirements[requirement.Mod.Path] = moduleSelectionRequirement{Version: requirement.Mod.Version, Indirect: requirement.Indirect}
 	}
 	return requirements
+}
+
+func validateModuleSelectionPackageSelectorsByArchitecture(byArch map[string][]moduleSelectionGoPackage, selectors []string, root string) error {
+	for _, selector := range selectors {
+		if selector == "./..." {
+			continue
+		}
+		matchedRoot := false
+		for arch, packages := range byArch {
+			for _, pkg := range packages {
+				if moduleSelectionCanonicalImportPath(pkg.ImportPath) != selector {
+					continue
+				}
+				if pkg.Module == nil || !pkg.Module.Main || pkg.Module.Path != root {
+					modulePath := "<unknown>"
+					if pkg.Module != nil {
+						modulePath = pkg.Module.Path
+					}
+					return fmt.Errorf("--package %q resolves to Module %q, not the pinned root Module %q (linux/%s)", selector, modulePath, root, arch)
+				}
+				if pkg.ForTest == "" {
+					matchedRoot = true
+				}
+			}
+		}
+		if !matchedRoot {
+			return fmt.Errorf("--package %q did not resolve to a package in pinned root Module %q", selector, root)
+		}
+	}
+	return nil
 }
 
 func analyzeModuleSelectionArchitecture(ctx context.Context, sourceDir, root string, packages []string, arch string) ([]moduleSelectionGoPackage, error) {
@@ -432,7 +613,7 @@ func analyzeModuleSelectionArchitecture(ctx context.Context, sourceDir, root str
 }
 
 func moduleSelectionGraph(ctx context.Context, sourceDir string) ([]moduleSelectionGraphModule, error) {
-	data, err := runModuleSelectionGo(ctx, sourceDir, moduleSelectionGoEnv(filepath.Dir(sourceDir), "amd64"), moduleSelectionModuleLimit, "list", "-m", "-json", "all")
+	data, err := runModuleSelectionGo(ctx, sourceDir, moduleSelectionGoEnv(filepath.Dir(sourceDir), "amd64"), moduleSelectionModuleLimit, "list", "-m", "-json", "-retracted", "all")
 	if err != nil {
 		return nil, fmt.Errorf("resolve Go module graph: %w", err)
 	}
@@ -485,9 +666,20 @@ func sortedSelectionSet(set map[string]bool) []string {
 	return values
 }
 
+func moduleSelectionNeedsNewerGo(projectGoVersion, moduleGoVersion string) bool {
+	if projectGoVersion == "" || moduleGoVersion == "" {
+		return false
+	}
+	projectVersion, moduleVersion := "go"+projectGoVersion, "go"+moduleGoVersion
+	if !goversion.IsValid(projectVersion) || !goversion.IsValid(moduleVersion) {
+		return false
+	}
+	return goversion.Compare(moduleVersion, projectVersion) > 0
+}
+
 // moduleSelectionCandidates reports graph modules with Go package-import evidence.
 // Module ownership comes from go list package records, not import-path prefixes.
-func moduleSelectionCandidates(root string, graph []moduleSelectionGraphModule, requirements map[string]moduleSelectionRequirement, byArch map[string][]moduleSelectionGoPackage) ([]moduleSelectionCandidate, error) {
+func moduleSelectionCandidates(root, projectGoVersion string, graph []moduleSelectionGraphModule, requirements map[string]moduleSelectionRequirement, byArch map[string][]moduleSelectionGoPackage) ([]moduleSelectionCandidate, error) {
 	graphByPath := make(map[string]moduleSelectionGraphModule, len(graph))
 	rootFound := false
 	for _, current := range graph {
@@ -665,7 +857,9 @@ func moduleSelectionCandidates(root string, graph []moduleSelectionGraphModule, 
 		}
 		candidates = append(candidates, moduleSelectionCandidate{
 			Path: path, DeclaredRequirement: declaredVersion, RequirementDirectness: directness,
-			SelectedVersion: selected.Version, Usage: usage, Architectures: archEvidence,
+			SelectedVersion: selected.Version, GoVersion: selected.GoVersion,
+			RequiresNewerGo: moduleSelectionNeedsNewerGo(projectGoVersion, selected.GoVersion),
+			Retracted:       slices.Clone(selected.Retracted), Usage: usage, Architectures: archEvidence,
 		})
 	}
 	return candidates, nil
@@ -689,16 +883,23 @@ func moduleSelectionReportFor(ctx context.Context, work string, request moduleSe
 		}
 		byArch[arch] = packages
 	}
+	if err := validateModuleSelectionPackageSelectorsByArchitecture(byArch, patterns, request.Path); err != nil {
+		return report, err
+	}
 	graph, err := moduleSelectionGraph(ctx, sourceDir)
 	if err != nil {
 		return report, err
 	}
-	candidates, err := moduleSelectionCandidates(request.Path, graph, moduleSelectionRequirements(parsed), byArch)
+	projectGoVersion := ""
+	if parsed.Go != nil {
+		projectGoVersion = parsed.Go.Version
+	}
+	candidates, err := moduleSelectionCandidates(request.Path, projectGoVersion, graph, moduleSelectionRequirements(parsed), byArch)
 	if err != nil {
 		return report, err
 	}
 	return moduleSelectionReport{
-		Schema: 1, Project: request, PackageScope: patterns,
+		Schema: 1, Project: request, ProjectGoVersion: projectGoVersion, PackageScope: patterns,
 		Architectures: []string{"amd64", "riscv64"}, Candidates: candidates,
 		Notes: []string{
 			"Candidates are advisory; maintainers choose the final pack -combine source list.",
@@ -719,9 +920,21 @@ func renderModuleSelectionReport(report moduleSelectionReport) string {
 	if report.Project.Resolved != "" && report.Project.Resolved != report.Project.RequestedPin {
 		fmt.Fprintf(&b, " (resolved %s)", report.Project.Resolved)
 	}
-	fmt.Fprintf(&b, "\nPackage scope: %s\nArchitectures: %s\n", strings.Join(report.PackageScope, ", "), strings.Join(report.Architectures, ", "))
+	fmt.Fprintf(&b, "\nPackage scope: %s\nArchitectures: %s", strings.Join(report.PackageScope, ", "), strings.Join(report.Architectures, ", "))
+	if report.ProjectGoVersion != "" {
+		fmt.Fprintf(&b, "\nProject go directive: %s", report.ProjectGoVersion)
+	}
 	for _, candidate := range report.Candidates {
 		fmt.Fprintf(&b, "\n[%s] %s@%s", strings.Join(candidate.Usage, ","), candidate.Path, candidate.SelectedVersion)
+		if candidate.GoVersion != "" {
+			fmt.Fprintf(&b, " (requires Go >= %s)", candidate.GoVersion)
+			if candidate.RequiresNewerGo {
+				fmt.Fprintf(&b, " [newer than project's go %s]", report.ProjectGoVersion)
+			}
+		}
+		if len(candidate.Retracted) != 0 {
+			fmt.Fprintf(&b, " [RETRACTED: %s]", strings.Join(candidate.Retracted, "; "))
+		}
 		if candidate.DeclaredRequirement != "" {
 			fmt.Fprintf(&b, " (root go.mod %s: %s)", candidate.RequirementDirectness, candidate.DeclaredRequirement)
 		} else {

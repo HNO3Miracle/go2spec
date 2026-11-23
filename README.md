@@ -49,7 +49,7 @@ uses a fixed Go Module Proxy URL with a `#!RemoteAsset` checksum; OBS source ser
 these archives during source preparation, so ZIPs are not committed to the packaging repository.
 Ordinary multiple-argument packing remains separate packages.
 
-See [combined packing, output and initial limits](docs/en/pack.en.md#combine-independent-module-releases-into-one-rpm).
+See [combined packing, output and initial limits](docs/en/pack.en.md#select-separate-releases-for-multiple-modules-and-combine-them-into-one-rpm).
 Combined specs require `go-rpm-macros >= 0.3` and manual build review. The legacy
 updater refuses them, including in dry-run mode.
 

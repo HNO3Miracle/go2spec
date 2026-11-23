@@ -43,7 +43,7 @@ func moduleSelectionFixture(t *testing.T) moduleSelectionRequest {
 			"project_test.go":     "package project\nimport (\n\t\"testing\"\n\t_ \"example.test/testonly/pkg\"\n)\nfunc TestFixture(t *testing.T) {}\n",
 		}},
 		{direct, map[string]string{
-			"go.mod":        "module example.test/direct\n\ngo 1.23.0\n\nrequire example.test/transitive v1.1.0\n",
+			"go.mod":        "module example.test/direct\n\ngo 1.24.0\n\nrequire example.test/transitive v1.1.0\n",
 			"pkg/direct.go": "package pkg\nimport _ \"example.test/transitive/pkg\"\n",
 		}},
 		{transitive, map[string]string{
@@ -85,6 +85,15 @@ func moduleSelectionFixture(t *testing.T) moduleSelectionRequest {
 	for _, item := range modules {
 		aggregateProxyModule(t, proxy, item.mod, item.files)
 	}
+	escapedDirectPath, err := module.EscapePath(direct.Path)
+	if err != nil {
+		t.Fatal(err)
+	}
+	aggregateWriteFile(t, filepath.Join(proxy, filepath.FromSlash(escapedDirectPath), "@v", "list"), []byte("v1.2.0\nv1.2.1\n"))
+	aggregateProxyModule(t, proxy, module.Version{Path: direct.Path, Version: "v1.2.1"}, map[string]string{
+		"go.mod":        "module example.test/direct\n\ngo 1.23.0\n\nretract v1.2.0 // security fix\n",
+		"pkg/direct.go": "package pkg\nimport _ \"example.test/transitive/pkg\"\n",
+	})
 	unreferencedNested := module.Version{Path: "example.test/project/nested", Version: "v0.1.0"}
 	aggregateProxyModule(t, proxy, unreferencedNested, map[string]string{
 		"go.mod":    "module example.test/project/nested\n\ngo 1.23.0\n",
@@ -165,7 +174,7 @@ func TestModuleSelectionCandidatesUseGoPackageOwnershipAndReportGraphOnlyModules
 	root := "example.test/project"
 	graph := []moduleSelectionGraphModule{
 		{Path: root, Main: true},
-		{Path: "example.test/direct", Version: "v1.2.0"},
+		{Path: "example.test/direct", Version: "v1.2.0", GoVersion: "1.24.0", Retracted: []string{"security fix"}},
 		{Path: "example.test/transitive", Version: "v1.1.0"},
 		{Path: "example.test/testonly", Version: "v1.0.0"},
 		{Path: "example.test/unused", Version: "v1.3.0"},
@@ -189,7 +198,7 @@ func TestModuleSelectionCandidatesUseGoPackageOwnershipAndReportGraphOnlyModules
 		"example.test/testonly": {Version: "v1.0.0", Indirect: true},
 		"example.test/unused":   {Version: "v1.3.0"},
 	}
-	candidates, err := moduleSelectionCandidates(root, graph, requirements, byArch)
+	candidates, err := moduleSelectionCandidates(root, "1.23.0", graph, requirements, byArch)
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -199,6 +208,9 @@ func TestModuleSelectionCandidatesUseGoPackageOwnershipAndReportGraphOnlyModules
 	}
 	if got := byPath["example.test/direct"]; got.SelectedVersion != "v1.2.0" || got.DeclaredRequirement != "v1.0.0" || got.RequirementDirectness != "direct" || !slicesContains(got.Usage, "production-import") {
 		t.Errorf("direct candidate does not report MVS/version/use evidence: %+v", got)
+	}
+	if got := byPath["example.test/direct"]; got.GoVersion != "1.24.0" || !got.RequiresNewerGo || !reflect.DeepEqual(got.Retracted, []string{"security fix"}) {
+		t.Errorf("candidate omits minimum Go/retraction metadata: %+v", got)
 	}
 	if got := byPath["example.test/transitive"]; !slicesContains(got.Usage, "transitive") || !reflect.DeepEqual(got.Architectures[0].TransitiveImports, []string{"example.test/transitive/pkg"}) {
 		t.Errorf("transitive candidate evidence is incorrect: %+v", got)
@@ -233,9 +245,15 @@ func TestModuleSelectionReportUsesLocalFileProxyAndExcludesNestedModuleFromRootS
 	if !reflect.DeepEqual(report.PackageScope, []string{"./..."}) {
 		t.Fatalf("default package scope=%v", report.PackageScope)
 	}
+	if report.ProjectGoVersion != "1.23.0" {
+		t.Fatalf("project go directive was not reported: %q", report.ProjectGoVersion)
+	}
 	byPath := make(map[string]moduleSelectionCandidate)
 	for _, candidate := range report.Candidates {
 		byPath[candidate.Path] = candidate
+	}
+	if got := byPath["example.test/direct"]; got.GoVersion != "1.24.0" || !got.RequiresNewerGo || len(got.Retracted) == 0 {
+		t.Fatalf("real module graph omitted Go/retraction metadata: %+v", got)
 	}
 	for _, want := range []string{"example.test/direct", "example.test/transitive", "example.test/testonly", "example.test/unused", "example.test/amdonly", "example.test/riscvonly"} {
 		if _, ok := byPath[want]; !ok {
@@ -324,5 +342,133 @@ func TestModuleSelectionRejectsReplaceAndExcludeWithoutPartialReport(t *testing.
 				t.Fatalf("unsupported project returned a partial report: %+v", report)
 			}
 		})
+	}
+}
+
+func TestModuleSelectionRejectsExplicitPackageOwnedByNestedModule(t *testing.T) {
+	proxy := t.TempDir()
+	root := module.Version{Path: "example.test/root", Version: "v1.0.0"}
+	nested := module.Version{Path: "example.test/root/nested", Version: "v0.2.0"}
+	aggregateProxyModule(t, proxy, root, map[string]string{
+		"go.mod":  "module " + root.Path + "\n\ngo 1.23.0\n\nrequire " + nested.Path + " " + nested.Version + "\n",
+		"root.go": "package root\nimport _ \"example.test/root/nested/pkg\"\n",
+	})
+	aggregateProxyModule(t, proxy, nested, map[string]string{
+		"go.mod":     "module " + nested.Path + "\n\ngo 1.23.0\n",
+		"pkg/pkg.go": "package pkg\n",
+	})
+	aggregateProxyEnv(t, proxy)
+	request, err := parseModuleSelectionRequest(root.Path + "@" + root.Version)
+	if err != nil {
+		t.Fatal(err)
+	}
+	work := moduleSelectionWork(t)
+	report, err := moduleSelectionReportFor(context.Background(), work, request, []string{root.Path, nested.Path + "/pkg"})
+	if err == nil || !strings.Contains(err.Error(), "not the pinned root Module") {
+		t.Fatalf("mixed root and nested Module selectors were accepted: %v", err)
+	}
+	if report.Schema != 0 || len(report.Candidates) != 0 {
+		t.Fatalf("invalid mixed selector request returned a partial report: %+v", report)
+	}
+}
+
+func TestDecodeModuleSelectionPackageErrorsIncludePositionAndRedactURLs(t *testing.T) {
+	input := `{"ImportPath":"example.test/project/pkg","Error":{"Pos":"pkg.go:17:2","Err":"missing package at https://alice:secret@proxy.example.invalid/mod?token=topsecret","ImportStack":["example.test/project/pkg"]}}`
+	_, err := decodeModuleSelectionPackages([]byte(input))
+	if err == nil || !strings.Contains(err.Error(), "example.test/project/pkg") || !strings.Contains(err.Error(), "pkg.go:17:2") {
+		t.Fatalf("package diagnostic lost package or source position: %v", err)
+	}
+	input = `{"ImportPath":"https://alice:secret@proxy.example.invalid/pkg?token=topsecret","Error":{"Pos":"https://alice:secret@proxy.example.invalid/pkg.go:17:2","Err":"missing package"}}`
+	_, err = decodeModuleSelectionPackages([]byte(input))
+	if err == nil {
+		t.Fatal("malformed package identity was accepted")
+	}
+	for _, secret := range []string{"alice", "secret", "proxy.example.invalid", "topsecret"} {
+		if strings.Contains(err.Error(), secret) {
+			t.Errorf("package identity leaked %q: %v", secret, err)
+		}
+	}
+	input = `{"ImportPath":"example.test/project/pkg","Incomplete":true,"DepsErrors":[{"Pos":"pkg.go:23:4","Err":"could not load example.test/missing"}]}`
+	_, err = decodeModuleSelectionPackages([]byte(input))
+	if err == nil || !strings.Contains(err.Error(), "pkg.go:23:4") || !strings.Contains(err.Error(), "example.test/missing") {
+		t.Fatalf("dependency diagnostic was not useful: %v", err)
+	}
+}
+
+func TestRunModuleSelectionGoIncludesSanitizedStderr(t *testing.T) {
+	work := moduleSelectionWork(t)
+	bin := t.TempDir()
+	capture := filepath.Join(work, "args")
+	fakeGo := "#!/bin/sh\nprintf '%s\\n' \"$@\" > \"$MODULE_SELECT_ARGS\"\nprintf '%s\\n' '{\"ImportPath\":\"example.test/project/pkg\",\"Error\":{\"Pos\":\"pkg.go:17:2\",\"Err\":\"missing package example.test/missing\"}}'\nprintf '%s\\n' 'Get \"https://alice:secret@proxy.example.invalid/mod?sig=topsecret\": failed' >&2\nexit 1\n"
+	if err := os.WriteFile(filepath.Join(bin, "go"), []byte(fakeGo), 0755); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("PATH", bin+string(os.PathListSeparator)+os.Getenv("PATH"))
+	t.Setenv("MODULE_SELECT_ARGS", capture)
+	err := func() error {
+		_, err := runModuleSelectionGo(context.Background(), work, combinedGoEnv(work), 1<<20, "list", "-deps", "./...")
+		return err
+	}()
+	if err == nil || !strings.Contains(err.Error(), "example.test/project/pkg") || !strings.Contains(err.Error(), "pkg.go:17:2") || !strings.Contains(err.Error(), "example.test/missing") {
+		t.Fatalf("Go command error omitted useful package diagnostics: %v", err)
+	}
+	for _, secret := range []string{"alice", "secret", "proxy.example.invalid", "topsecret"} {
+		if strings.Contains(err.Error(), secret) {
+			t.Errorf("Go command error leaked %q: %v", secret, err)
+		}
+	}
+	args, readErr := os.ReadFile(capture)
+	if readErr != nil || string(args) != "list\n-deps\n./...\n" {
+		t.Fatalf("unexpected fake Go arguments: %q, %v", args, readErr)
+	}
+}
+
+func TestModuleSelectionGraphRequestsRetractionMetadata(t *testing.T) {
+	work := moduleSelectionWork(t)
+	sourceDir := filepath.Join(work, "project")
+	if err := os.Mkdir(sourceDir, 0700); err != nil {
+		t.Fatal(err)
+	}
+	bin := t.TempDir()
+	capture := filepath.Join(work, "graph-args")
+	result := "{\"Path\":\"example.test/project\",\"Main\":true,\"GoVersion\":\"1.22.0\"}\n" +
+		"{\"Path\":\"example.test/dependency\",\"Version\":\"v1.2.3\",\"GoVersion\":\"1.23.0\",\"Retracted\":[\"security issue\"]}\n"
+	fakeGo := "#!/bin/sh\nprintf '%s\\n' \"$@\" > \"$MODULE_SELECT_ARGS\"\nprintf '%s' \"$MODULE_SELECT_RESULT\"\n"
+	if err := os.WriteFile(filepath.Join(bin, "go"), []byte(fakeGo), 0755); err != nil {
+		t.Fatal(err)
+	}
+	t.Setenv("PATH", bin+string(os.PathListSeparator)+os.Getenv("PATH"))
+	t.Setenv("MODULE_SELECT_ARGS", capture)
+	t.Setenv("MODULE_SELECT_RESULT", result)
+	graph, err := moduleSelectionGraph(context.Background(), sourceDir)
+	if err != nil {
+		t.Fatal(err)
+	}
+	args, err := os.ReadFile(capture)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if !strings.Contains(string(args), "-retracted\n") {
+		t.Fatalf("module graph command did not request retraction data: %q", args)
+	}
+	if len(graph) != 2 || graph[1].GoVersion != "1.23.0" || !reflect.DeepEqual(graph[1].Retracted, []string{"security issue"}) {
+		t.Fatalf("Go module metadata was not decoded: %+v", graph)
+	}
+	candidates, err := moduleSelectionCandidates("example.test/project", "1.22.0", graph, nil, map[string][]moduleSelectionGoPackage{
+		"amd64": {{ImportPath: "example.test/project", Module: &moduleSelectionGraphModule{Path: "example.test/project", Main: true}, Imports: []string{"example.test/dependency/pkg"}}, {ImportPath: "example.test/dependency/pkg", Module: &graph[1]}},
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(candidates) != 1 || candidates[0].GoVersion != "1.23.0" || !candidates[0].RequiresNewerGo || !reflect.DeepEqual(candidates[0].Retracted, []string{"security issue"}) {
+		t.Fatalf("Go toolchain/retraction signals missing from candidate: %+v", candidates)
+	}
+	jsonReport, err := moduleSelectionReportJSON(moduleSelectionReport{Candidates: candidates})
+	if err != nil || !strings.Contains(string(jsonReport), `"retracted": [`) || !strings.Contains(string(jsonReport), `"requires_newer_go": true`) {
+		t.Fatalf("candidate JSON omitted warning metadata: %s, %v", jsonReport, err)
+	}
+	text := renderModuleSelectionReport(moduleSelectionReport{ProjectGoVersion: "1.22.0", Candidates: candidates})
+	if !strings.Contains(text, "requires Go >= 1.23.0") || !strings.Contains(text, "newer than project's go 1.22.0") || !strings.Contains(text, "RETRACTED: security issue") {
+		t.Fatalf("text report omitted Go/retraction warnings: %s", text)
 	}
 }
