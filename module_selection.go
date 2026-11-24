@@ -114,13 +114,14 @@ type moduleSelectionCandidate struct {
 }
 
 type moduleSelectionReport struct {
-	Schema           int                        `json:"schema"`
-	Project          moduleSelectionRequest     `json:"project"`
-	ProjectGoVersion string                     `json:"project_go_version,omitempty"`
-	PackageScope     []string                   `json:"package_scope"`
-	Architectures    []string                   `json:"architectures"`
-	Candidates       []moduleSelectionCandidate `json:"candidates"`
-	Notes            []string                   `json:"notes"`
+	Schema                    int                        `json:"schema"`
+	Project                   moduleSelectionRequest     `json:"project"`
+	ProjectGoVersion          string                     `json:"project_go_version,omitempty"`
+	ProjectGoVersionDefaulted bool                       `json:"project_go_version_defaulted,omitempty"`
+	PackageScope              []string                   `json:"package_scope"`
+	Architectures             []string                   `json:"architectures"`
+	Candidates                []moduleSelectionCandidate `json:"candidates"`
+	Notes                     []string                   `json:"notes"`
 }
 
 type moduleSelectionUse struct {
@@ -200,7 +201,7 @@ func moduleSelectionGoEnv(workRoot, arch string) []string {
 		}
 		filtered = append(filtered, value)
 	}
-	filtered = append(filtered, "GOOS=linux", "GOARCH="+arch, "CGO_ENABLED=1", "GOAMD64=v1", "GORISCV64=rva20u64", "GOCACHE="+filepath.Join(workRoot, ".gocache"), "GOFLAGS=-mod=mod")
+	filtered = append(filtered, "GOOS=linux", "GOARCH="+arch, "CGO_ENABLED=1", "GOAMD64=v1", "GORISCV64=rva20u64", "GOCACHE="+filepath.Join(workRoot, ".gocache"), "GOFLAGS=-mod=readonly")
 	return filtered
 }
 
@@ -291,9 +292,10 @@ func summarizeModuleSelectionDiagnostic(raw string) string {
 	for _, line := range lines {
 		line = strings.Join(strings.Fields(line), " ")
 		line = strings.Trim(line, " \t\r:;")
-		if line != "" {
-			normalized = append(normalized, line)
+		if line == "" || strings.HasPrefix(line, "go: downloading ") {
+			continue
 		}
+		normalized = append(normalized, line)
 	}
 	var summary []string
 	positionedLine := -1
@@ -890,7 +892,8 @@ func moduleSelectionReportFor(ctx context.Context, work string, request moduleSe
 	if err != nil {
 		return report, err
 	}
-	projectGoVersion := ""
+	projectGoVersion := "1.16"
+	projectGoVersionDefaulted := parsed.Go == nil
 	if parsed.Go != nil {
 		projectGoVersion = parsed.Go.Version
 	}
@@ -899,10 +902,12 @@ func moduleSelectionReportFor(ctx context.Context, work string, request moduleSe
 		return report, err
 	}
 	return moduleSelectionReport{
-		Schema: 1, Project: request, ProjectGoVersion: projectGoVersion, PackageScope: patterns,
+		Schema: 1, Project: request, ProjectGoVersion: projectGoVersion,
+		ProjectGoVersionDefaulted: projectGoVersionDefaulted, PackageScope: patterns,
 		Architectures: []string{"amd64", "riscv64"}, Candidates: candidates,
 		Notes: []string{
 			"Candidates are advisory; maintainers choose the final pack -combine source list.",
+			"Go package analysis uses -mod=readonly; missing module requirements are reported as errors rather than added automatically.",
 			"Go's selected module versions come from the pinned project's module graph; no API compatibility is inferred.",
 			"Nested go.mod modules are not scanned by the default ./... scope unless selected packages import them as dependencies.",
 			"This command does not edit or update RPM specs.",
@@ -921,7 +926,9 @@ func renderModuleSelectionReport(report moduleSelectionReport) string {
 		fmt.Fprintf(&b, " (resolved %s)", report.Project.Resolved)
 	}
 	fmt.Fprintf(&b, "\nPackage scope: %s\nArchitectures: %s", strings.Join(report.PackageScope, ", "), strings.Join(report.Architectures, ", "))
-	if report.ProjectGoVersion != "" {
+	if report.ProjectGoVersionDefaulted {
+		fmt.Fprintf(&b, "\nProject effective Go baseline: %s (default; go.mod has no go directive)", report.ProjectGoVersion)
+	} else if report.ProjectGoVersion != "" {
 		fmt.Fprintf(&b, "\nProject go directive: %s", report.ProjectGoVersion)
 	}
 	for _, candidate := range report.Candidates {
@@ -929,7 +936,7 @@ func renderModuleSelectionReport(report moduleSelectionReport) string {
 		if candidate.GoVersion != "" {
 			fmt.Fprintf(&b, " (requires Go >= %s)", candidate.GoVersion)
 			if candidate.RequiresNewerGo {
-				fmt.Fprintf(&b, " [newer than project's go %s]", report.ProjectGoVersion)
+				fmt.Fprintf(&b, " [newer than project's effective go %s baseline]", report.ProjectGoVersion)
 			}
 		}
 		if len(candidate.Retracted) != 0 {

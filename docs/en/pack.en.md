@@ -121,6 +121,18 @@ In the target RPM build environment, use the installed `go-rpm-macros >= 0.3` pa
 - Each `go(import/path)` capability in the RPM header has the correct Module version; undelivered source, command, example or test-only packages do not produce fictitious capabilities.
 - `%check` and fixture tests actually pass; all license files are retained, with no overwritten, missing or unexpected files.
 
+The repository includes a reproducible fixture test and native acceptance script. In the clean openRuyi build environment, create a fresh temporary workspace, export the fixture with the normal Go test, then run the native script:
+
+```bash
+native_tmp=$(mktemp -d)
+fixture_dir="$native_tmp/fixture"
+build_dir="$native_tmp/build"
+GO2SPEC_NATIVE_FIXTURE_DIR="$fixture_dir" go test -run '^TestAggregateNativeFixture$' -count=1 .
+bash tests/native-combine.sh "$fixture_dir" "$build_dir"
+```
+
+The fixture test creates the spec, fixed source ZIPs, expected Provides and expected test list in `fixture_dir`. The native script checks the installed and unmodified macro RPM, runs `rpmbuild -ba` with `%check` enabled, and audits RPM metadata, payload files, `.goipath` markers, licenses and test results. `PASS` with exit status 0 means native acceptance succeeded. `BLOCKED` with exit status 2 means prerequisites were unavailable and acceptance was not performed; it is not a pass. `FAIL` indicates an acceptance failure. Preserve the resulting build directory and logs for review.
+
 These records are part of the current validation boundaries. Historical roadmap, task response and repository-snapshot results are kept in the [`validation` archive](../../validation/README.md); they do not describe the current branch or official release status.
 
 ### Licenses, dependencies and build review

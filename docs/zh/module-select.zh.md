@@ -40,7 +40,7 @@ go2spec module-select \
 - 依赖 Module 声明的最低 Go 版本（如果有 `go` 指令）；
 - Go 报告的所选 Module 版本撤回原因（如果有）。
 
-命令保留请求中固定的项目版本，不会自行选择其他版本。依赖图查询会要求 Go 返回撤回信息（`go list -m -json -retracted all`）。
+命令保留请求中固定的项目版本，不会自行选择其他版本。依赖图查询会要求 Go 返回撤回信息（`go list -m -json -retracted all`）。package 分析使用 `-mod=readonly`：不会向解压的 `go.mod` 自动补入缺失依赖；若代码导入的 Module 不在固定依赖图中，命令会报错。
 
 特别是，`graph-only` 只说明 Module 出现在解析图里，没有观察到实际 package import；`declared-unused` 表示根 `go.mod` 有声明但扫描中没有实际 import 证据。测试专用 imports 可以是构建依赖线索，但不能据此断言它们是运行时依赖。Go 版本与 RPM EVR、Module 版本与 API 兼容性之间均不作自动等价推断。
 

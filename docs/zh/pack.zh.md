@@ -121,6 +121,18 @@ Spec 中的 canonical Go Module 版本与 RPM 版本映射分开记录。正式�
 - RPM header 中每个 `go(import/path)` capability 的 Module 版本正确；未交付源码、命令、example 或 test-only package 不产生虚构 capability。
 - `%check` 和样本测试实际通过；许可证文件均保留，未出现文件覆盖、遗漏或意外文件。
 
+仓库提供可复现的 fixture 测试和原生验收脚本。在干净的 openRuyi 构建环境中创建全新的临时目录，用常规 Go 测试导出 fixture，再运行原生脚本：
+
+```bash
+native_tmp=$(mktemp -d)
+fixture_dir="$native_tmp/fixture"
+build_dir="$native_tmp/build"
+GO2SPEC_NATIVE_FIXTURE_DIR="$fixture_dir" go test -run '^TestAggregateNativeFixture$' -count=1 .
+bash tests/native-combine.sh "$fixture_dir" "$build_dir"
+```
+
+fixture 测试会在 `fixture_dir` 生成 spec、固定源码 ZIP、预期 Provides 和预期测试列表。原生脚本检查已安装且未被修改的宏 RPM，在启用 `%check` 的情况下执行 `rpmbuild -ba`，并审计 RPM metadata、payload 文件、`.goipath` marker、许可证和测试结果。输出 `PASS` 且退出状态为 0 表示原生验收成功；输出 `BLOCKED` 且退出状态为 2 表示前置条件不足，尚未执行验收，不能视为通过；`FAIL` 表示验收失败。保留生成的构建目录和日志供 review。
+
 这些记录属于当前验证边界的一部分。历史路线、任务回应和仓库快照结果保存在 [`validation` 归档](../../validation/README.zh.md)，不代表当前分支或官方发行状态。
 
 ### 许可证、依赖与构建审查

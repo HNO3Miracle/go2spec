@@ -40,7 +40,7 @@ Each candidate report includes:
 - the minimum Go version required by the dependency Module, if it declares a `go` directive;
 - any retraction reason Go reports for the selected Module version.
 
-The command preserves the requested pin; it does not choose another project version. The dependency graph command asks Go to include retraction metadata (`go list -m -json -retracted all`).
+The command preserves the requested pin; it does not choose another project version. The dependency graph command asks Go to include retraction metadata (`go list -m -json -retracted all`). Package analysis runs with `-mod=readonly`: it does not add missing requirements to the extracted `go.mod`, and an imported module missing from the pinned graph is reported as an error.
 
 In particular, `graph-only` means only that a Module appears in the resolved graph; no actual package import was observed. `declared-unused` means the root `go.mod` lists the Module but no actual import evidence was found. Test-only imports can be build-dependency clues, but do not prove a runtime dependency. The tool does not automatically equate Go versions with RPM EVRs or Module versions with API compatibility.
 

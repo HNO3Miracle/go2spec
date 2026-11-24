@@ -1,15 +1,20 @@
 package main
 
 import (
+	"bytes"
 	"context"
 	"encoding/json"
+	"fmt"
+	"io"
 	"os"
 	"path/filepath"
 	"reflect"
+	"sort"
 	"strings"
 	"testing"
 
 	"golang.org/x/mod/module"
+	"golang.org/x/mod/sumdb/dirhash"
 )
 
 func moduleSelectionWork(t *testing.T) string {
@@ -17,6 +22,40 @@ func moduleSelectionWork(t *testing.T) string {
 	work := t.TempDir()
 	t.Cleanup(func() { _ = removeAggregateWork(work) })
 	return work
+}
+
+func moduleSelectionFixtureGoSum(t *testing.T, proxy string, modules []module.Version) string {
+	t.Helper()
+	var lines []string
+	for _, mod := range modules {
+		path, err := module.EscapePath(mod.Path)
+		if err != nil {
+			t.Fatal(err)
+		}
+		version, err := module.EscapeVersion(mod.Version)
+		if err != nil {
+			t.Fatal(err)
+		}
+		moduleDir := filepath.Join(proxy, filepath.FromSlash(path), "@v")
+		goMod, err := os.ReadFile(filepath.Join(moduleDir, version+".mod"))
+		if err != nil {
+			t.Fatal(err)
+		}
+		goModSum, err := dirhash.Hash1([]string{"go.mod"}, func(string) (io.ReadCloser, error) {
+			return io.NopCloser(bytes.NewReader(goMod)), nil
+		})
+		if err != nil {
+			t.Fatal(err)
+		}
+		zipSum, err := dirhash.HashZip(filepath.Join(moduleDir, version+".zip"), dirhash.DefaultHash)
+		if err != nil {
+			t.Fatal(err)
+		}
+		lines = append(lines, fmt.Sprintf("%s %s %s", mod.Path, mod.Version, zipSum))
+		lines = append(lines, fmt.Sprintf("%s %s/go.mod %s", mod.Path, mod.Version, goModSum))
+	}
+	sort.Strings(lines)
+	return strings.Join(lines, "\n") + "\n"
 }
 
 func moduleSelectionFixture(t *testing.T) moduleSelectionRequest {
@@ -35,7 +74,7 @@ func moduleSelectionFixture(t *testing.T) moduleSelectionRequest {
 		files map[string]string
 	}{
 		{root, map[string]string{
-			"go.mod":              "module example.test/project\n\ngo 1.23.0\n\nrequire (\n\texample.test/direct v1.2.0\n\texample.test/testonly v1.0.0\n\texample.test/unused v1.3.0\n\texample.test/amdonly v1.0.0\n\texample.test/riscvonly v1.0.0\n\texample.test/cli-only v1.0.0\n)\n",
+			"go.mod":              "module example.test/project\n\ngo 1.24.0\n\nrequire (\n\texample.test/direct v1.2.0\n\texample.test/testonly v1.0.0\n\texample.test/unused v1.3.0 // indirect\n\texample.test/transitive v1.1.0 // indirect\n\texample.test/amdonly v1.0.0\n\texample.test/riscvonly v1.0.0\n\texample.test/cli-only v1.0.0\n)\n",
 			"project.go":          "package project\nimport _ \"example.test/direct/pkg\"\n",
 			"platform_amd64.go":   "package project\nimport _ \"example.test/amdonly/pkg\"\n",
 			"platform_riscv64.go": "package project\nimport _ \"example.test/riscvonly/pkg\"\n",
@@ -43,7 +82,7 @@ func moduleSelectionFixture(t *testing.T) moduleSelectionRequest {
 			"project_test.go":     "package project\nimport (\n\t\"testing\"\n\t_ \"example.test/testonly/pkg\"\n)\nfunc TestFixture(t *testing.T) {}\n",
 		}},
 		{direct, map[string]string{
-			"go.mod":        "module example.test/direct\n\ngo 1.24.0\n\nrequire example.test/transitive v1.1.0\n",
+			"go.mod":        "module example.test/direct\n\ngo 1.24.0\n\nrequire (\n\texample.test/transitive v1.1.0\n\texample.test/unused v1.3.0\n)\n",
 			"pkg/direct.go": "package pkg\nimport _ \"example.test/transitive/pkg\"\n",
 		}},
 		{transitive, map[string]string{
@@ -82,7 +121,7 @@ func moduleSelectionFixture(t *testing.T) moduleSelectionRequest {
 		"go.mod":     "module example.test/cli-only\n\ngo 1.23.0\n",
 		"pkg/cli.go": "package pkg\n",
 	}})
-	for _, item := range modules {
+	for _, item := range modules[1:] {
 		aggregateProxyModule(t, proxy, item.mod, item.files)
 	}
 	escapedDirectPath, err := module.EscapePath(direct.Path)
@@ -94,6 +133,8 @@ func moduleSelectionFixture(t *testing.T) moduleSelectionRequest {
 		"go.mod":        "module example.test/direct\n\ngo 1.23.0\n\nretract v1.2.0 // security fix\n",
 		"pkg/direct.go": "package pkg\nimport _ \"example.test/transitive/pkg\"\n",
 	})
+	modules[0].files["go.sum"] = moduleSelectionFixtureGoSum(t, proxy, []module.Version{direct, transitive, testOnly, unused, amdOnly, riscvOnly, cliOnly, module.Version{Path: direct.Path, Version: "v1.2.1"}})
+	aggregateProxyModule(t, proxy, modules[0].mod, modules[0].files)
 	unreferencedNested := module.Version{Path: "example.test/project/nested", Version: "v0.1.0"}
 	aggregateProxyModule(t, proxy, unreferencedNested, map[string]string{
 		"go.mod":    "module example.test/project/nested\n\ngo 1.23.0\n",
@@ -245,14 +286,14 @@ func TestModuleSelectionReportUsesLocalFileProxyAndExcludesNestedModuleFromRootS
 	if !reflect.DeepEqual(report.PackageScope, []string{"./..."}) {
 		t.Fatalf("default package scope=%v", report.PackageScope)
 	}
-	if report.ProjectGoVersion != "1.23.0" {
-		t.Fatalf("project go directive was not reported: %q", report.ProjectGoVersion)
+	if report.ProjectGoVersion != "1.24.0" || report.ProjectGoVersionDefaulted {
+		t.Fatalf("explicit project go directive was not reported accurately: version=%q defaulted=%t", report.ProjectGoVersion, report.ProjectGoVersionDefaulted)
 	}
 	byPath := make(map[string]moduleSelectionCandidate)
 	for _, candidate := range report.Candidates {
 		byPath[candidate.Path] = candidate
 	}
-	if got := byPath["example.test/direct"]; got.GoVersion != "1.24.0" || !got.RequiresNewerGo || len(got.Retracted) == 0 {
+	if got := byPath["example.test/direct"]; got.GoVersion != "1.24.0" || got.RequiresNewerGo || len(got.Retracted) == 0 {
 		t.Fatalf("real module graph omitted Go/retraction metadata: %+v", got)
 	}
 	for _, want := range []string{"example.test/direct", "example.test/transitive", "example.test/testonly", "example.test/unused", "example.test/amdonly", "example.test/riscvonly"} {
@@ -349,14 +390,17 @@ func TestModuleSelectionRejectsExplicitPackageOwnedByNestedModule(t *testing.T) 
 	proxy := t.TempDir()
 	root := module.Version{Path: "example.test/root", Version: "v1.0.0"}
 	nested := module.Version{Path: "example.test/root/nested", Version: "v0.2.0"}
-	aggregateProxyModule(t, proxy, root, map[string]string{
-		"go.mod":  "module " + root.Path + "\n\ngo 1.23.0\n\nrequire " + nested.Path + " " + nested.Version + "\n",
+	rootGoMod := "module " + root.Path + "\n\ngo 1.23.0\n\nrequire " + nested.Path + " " + nested.Version + "\n"
+	rootFiles := map[string]string{
+		"go.mod":  rootGoMod,
 		"root.go": "package root\nimport _ \"example.test/root/nested/pkg\"\n",
-	})
+	}
 	aggregateProxyModule(t, proxy, nested, map[string]string{
 		"go.mod":     "module " + nested.Path + "\n\ngo 1.23.0\n",
 		"pkg/pkg.go": "package pkg\n",
 	})
+	rootFiles["go.sum"] = moduleSelectionFixtureGoSum(t, proxy, []module.Version{nested})
+	aggregateProxyModule(t, proxy, root, rootFiles)
 	aggregateProxyEnv(t, proxy)
 	request, err := parseModuleSelectionRequest(root.Path + "@" + root.Version)
 	if err != nil {
@@ -399,14 +443,16 @@ func TestRunModuleSelectionGoIncludesSanitizedStderr(t *testing.T) {
 	work := moduleSelectionWork(t)
 	bin := t.TempDir()
 	capture := filepath.Join(work, "args")
-	fakeGo := "#!/bin/sh\nprintf '%s\\n' \"$@\" > \"$MODULE_SELECT_ARGS\"\nprintf '%s\\n' '{\"ImportPath\":\"example.test/project/pkg\",\"Error\":{\"Pos\":\"pkg.go:17:2\",\"Err\":\"missing package example.test/missing\"}}'\nprintf '%s\\n' 'Get \"https://alice:secret@proxy.example.invalid/mod?sig=topsecret\": failed' >&2\nexit 1\n"
+	flagCapture := filepath.Join(work, "goflags")
+	fakeGo := "#!/bin/sh\nprintf '%s\\n' \"$@\" > \"$MODULE_SELECT_ARGS\"\nprintf '%s' \"$GOFLAGS\" > \"$MODULE_SELECT_GOFLAGS\"\nprintf '%s\\n' '{\"ImportPath\":\"example.test/project/pkg\",\"Error\":{\"Pos\":\"pkg.go:17:2\",\"Err\":\"missing package example.test/missing\"}}'\nprintf '%s\\n' 'Get \"https://alice:secret@proxy.example.invalid/mod?sig=topsecret\": failed' >&2\nexit 1\n"
 	if err := os.WriteFile(filepath.Join(bin, "go"), []byte(fakeGo), 0755); err != nil {
 		t.Fatal(err)
 	}
 	t.Setenv("PATH", bin+string(os.PathListSeparator)+os.Getenv("PATH"))
 	t.Setenv("MODULE_SELECT_ARGS", capture)
+	t.Setenv("MODULE_SELECT_GOFLAGS", flagCapture)
 	err := func() error {
-		_, err := runModuleSelectionGo(context.Background(), work, combinedGoEnv(work), 1<<20, "list", "-deps", "./...")
+		_, err := runModuleSelectionGo(context.Background(), work, moduleSelectionGoEnv(work, "amd64"), 1<<20, "list", "-deps", "./...")
 		return err
 	}()
 	if err == nil || !strings.Contains(err.Error(), "example.test/project/pkg") || !strings.Contains(err.Error(), "pkg.go:17:2") || !strings.Contains(err.Error(), "example.test/missing") {
@@ -420,6 +466,10 @@ func TestRunModuleSelectionGoIncludesSanitizedStderr(t *testing.T) {
 	args, readErr := os.ReadFile(capture)
 	if readErr != nil || string(args) != "list\n-deps\n./...\n" {
 		t.Fatalf("unexpected fake Go arguments: %q, %v", args, readErr)
+	}
+	goFlags, readErr := os.ReadFile(flagCapture)
+	if readErr != nil || string(goFlags) != "-mod=readonly" {
+		t.Fatalf("package analysis did not use read-only module mode: %q, %v", goFlags, readErr)
 	}
 }
 
@@ -468,7 +518,92 @@ func TestModuleSelectionGraphRequestsRetractionMetadata(t *testing.T) {
 		t.Fatalf("candidate JSON omitted warning metadata: %s, %v", jsonReport, err)
 	}
 	text := renderModuleSelectionReport(moduleSelectionReport{ProjectGoVersion: "1.22.0", Candidates: candidates})
-	if !strings.Contains(text, "requires Go >= 1.23.0") || !strings.Contains(text, "newer than project's go 1.22.0") || !strings.Contains(text, "RETRACTED: security issue") {
+	if !strings.Contains(text, "requires Go >= 1.23.0") || !strings.Contains(text, "newer than project's effective go 1.22.0 baseline") || !strings.Contains(text, "RETRACTED: security issue") {
 		t.Fatalf("text report omitted Go/retraction warnings: %s", text)
+	}
+}
+
+func TestModuleSelectionReadOnlyRejectsUndeclaredImportWithoutChangingGoMod(t *testing.T) {
+	proxy := t.TempDir()
+	root := module.Version{Path: "example.test/readonly-project", Version: "v1.0.0"}
+	missing := module.Version{Path: "example.test/undeclared", Version: "v1.2.3"}
+	rootGoMod := "module " + root.Path + "\n\ngo 1.23.0\n"
+	aggregateProxyModule(t, proxy, root, map[string]string{
+		"go.mod":  rootGoMod,
+		"main.go": "package project\nimport _ \"example.test/undeclared/pkg\"\n",
+	})
+	aggregateProxyModule(t, proxy, missing, map[string]string{
+		"go.mod":     "module " + missing.Path + "\n\ngo 1.23.0\n",
+		"pkg/pkg.go": "package pkg\n",
+	})
+	aggregateProxyEnv(t, proxy)
+	request, err := parseModuleSelectionRequest(root.Path + "@" + root.Version)
+	if err != nil {
+		t.Fatal(err)
+	}
+	work := moduleSelectionWork(t)
+	_, err = moduleSelectionReportFor(context.Background(), work, request, nil)
+	if err == nil || !strings.Contains(err.Error(), missing.Path+"/pkg") {
+		t.Fatalf("undeclared import did not fail with a useful diagnostic: %v", err)
+	}
+	got, readErr := os.ReadFile(filepath.Join(work, "project", "go.mod"))
+	if readErr != nil {
+		t.Fatal(readErr)
+	}
+	if string(got) != rootGoMod {
+		t.Fatalf("read-only package analysis changed the pinned go.mod:\n%s", got)
+	}
+}
+
+func TestModuleSelectionMissingGoDirectiveUsesGo116Baseline(t *testing.T) {
+	proxy := t.TempDir()
+	root := module.Version{Path: "example.test/legacy-project", Version: "v1.0.0"}
+	dependency := module.Version{Path: "example.test/go117", Version: "v1.0.0"}
+	rootGoMod := "module " + root.Path + "\n\nrequire " + dependency.Path + " " + dependency.Version + "\n"
+	rootFiles := map[string]string{
+		"go.mod":  rootGoMod,
+		"main.go": "package project\nimport _ \"example.test/go117/pkg\"\n",
+	}
+	aggregateProxyModule(t, proxy, root, rootFiles)
+	aggregateProxyModule(t, proxy, dependency, map[string]string{
+		"go.mod":     "module " + dependency.Path + "\n\ngo 1.17\n",
+		"pkg/pkg.go": "package pkg\n",
+	})
+	rootFiles["go.sum"] = moduleSelectionFixtureGoSum(t, proxy, []module.Version{dependency})
+	aggregateProxyModule(t, proxy, root, rootFiles)
+	aggregateProxyEnv(t, proxy)
+	request, err := parseModuleSelectionRequest(root.Path + "@" + root.Version)
+	if err != nil {
+		t.Fatal(err)
+	}
+	work := moduleSelectionWork(t)
+	report, err := moduleSelectionReportFor(context.Background(), work, request, nil)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if report.ProjectGoVersion != "1.16" || !report.ProjectGoVersionDefaulted {
+		t.Fatalf("missing go directive did not use the default baseline: %+v", report)
+	}
+	var found *moduleSelectionCandidate
+	for i := range report.Candidates {
+		if report.Candidates[i].Path == dependency.Path {
+			found = &report.Candidates[i]
+			break
+		}
+	}
+	if found == nil || found.GoVersion != "1.17" || !found.RequiresNewerGo {
+		t.Fatalf("dependency Go requirement did not exceed the default baseline: %+v", found)
+	}
+	jsonReport, err := moduleSelectionReportJSON(report)
+	if err != nil || !strings.Contains(string(jsonReport), `"project_go_version_defaulted": true`) {
+		t.Fatalf("JSON report did not distinguish the default baseline: %s, %v", jsonReport, err)
+	}
+	text := renderModuleSelectionReport(report)
+	if !strings.Contains(text, "effective Go baseline: 1.16 (default") || !strings.Contains(text, "newer than project's effective go 1.16 baseline") {
+		t.Fatalf("text report did not explain the default baseline warning: %s", text)
+	}
+	got, err := os.ReadFile(filepath.Join(work, "project", "go.mod"))
+	if err != nil || string(got) != rootGoMod {
+		t.Fatalf("read-only analysis changed legacy project's go.mod: %q, %v", got, err)
 	}
 }
