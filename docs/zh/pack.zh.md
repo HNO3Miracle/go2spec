@@ -59,11 +59,9 @@ go2spec pack golang.org/x/net
 
 ## 多个 module 分别选版本，合成一个 RPM
 
-使用 `-combine` 显式开启新的 **library 源码 RPM spec** 模式。每个 module 都使用自己
-指定的版本及对应的 Go Module Proxy Source，不再共用一个仓库 snapshot。go2spec 在本地
-下载源码用于验证，但正式输出只包含 spec；OBS service 根据 Source URL 和
-`#!RemoteAsset` 在源码准备阶段下载 ZIP。不加这个选项时，多个位置参数仍表示分别打包；
-原有单 module、list、program 模式不变。
+使用 `-combine` 显式开启新的 *Independent releases* 模式：**各个 module 使用自己选定的正式版本和对应源码，最后组合到一个 RPM。**
+
+每个 module 都使用自己指定的版本及对应的 Go Module Proxy Source，不再共用一个仓库 snapshot。
 
 ```bash
 # 以下是示意路径，使用时替换为真实 module 和版本。
@@ -76,8 +74,6 @@ go2spec pack \
   example.org/sdk/b/v2@v2.0.0
 ```
 
-与其他 Go flag 命令一样，选项放在位置参数之前。
-
 | 选项 | 含义 |
 |---|---|
 | `-combine <import-root>` | 共同的安装路径和 auto-Provides 扫描根；根路径本身可以没有 Go package。 |
@@ -86,145 +82,61 @@ go2spec pack \
 | `-package_version <version>` | 显式 RPM `Version`，不含 Epoch/Release，与各 module 的版本分开。 |
 | `-license <expression>` | 可选：人工审查后填写、覆盖**所有**选定源码的许可证表达式；仍要求有实际许可证文件。 |
 
-每个参数必须是完整的 `module@canonical-version`。拒绝 branch、`latest`、不带版本
-的 commit、重复 module path（即使版本不同）、major 与路径不匹配、以及共同根之外
-的 module。路径按 `/` 边界判断，`example.org/sdk-extra` 不属于 `example.org/sdk`。
-不能混用 `-git_revision`、`-force_prerelease`、`-list`、`-program_package_name`、
-`-allow_unknown_hoster` 或非 library 的 `-type`。
+在决定 `module@version` 输入前，维护者可以先分析一个明确固定版本的项目：
+
+```bash
+go2spec module-select --format text github.com/Azure/azure-sdk-for-go/sdk/azidentity@v1.8.1
+```
+
+此参数会进行依赖分析，辅助进行 module 选择。详情见 [Module Select 文档](module-select.zh.md)。审阅每个候选的使用依据和 Go 选定版本后，再人工将最终选择的 Source 显式传给 `pack -combine`。
+
+每个参数必须是完整的 `module@canonical-version`。拒绝 branch、`latest`、不带版本的 commit、重复 module path（即使版本不同）、major 与路径不匹配、以及共同根之外的 module。
 
 ### 源码、版本与输出
 
-上例输出只有 spec：
+成功生成后，输出目录只包含 `<package-name>.spec`；Module ZIP 在本地临时目录下载和验证，不作为提交到打包仓库的文件。每个 `SourceN` 都指向固定版本的 Go Module Proxy ZIP，并带有对应的 `#!RemoteAsset: sha256:...`。OBS source service 在源码准备阶段下载这些 Source 并校验 hash；RPM 构建阶段不联网。Source 按 Module path 排序编号，不受命令参数顺序影响。
 
-```text
-go-example-sdk/
-  go-example-sdk.spec
-```
+下载使用隔离的 Go module cache、`GOWORK=off`、`GOTOOLCHAIN=local`，并保留用户配置的 Go proxy 和校验设置。go2spec 校验下载结果的 Module 身份、`.info`、Module 声明和 ZIP 中的 `go.mod`，再验证 ZIP 结构；生成公开 `SourceN` 前，还会重新取得该 Source URL 实际提供的 ZIP，并与本地验证过的 ZIP 原始字节比较。若两处原始字节 hash 不同，生成失败。SHA256 固定的是字节，不等于独立的上游发布身份认证；来源信任仍依赖 Go proxy/checksum 配置。
 
-spec 中的 Source 例如：
+命中 `GOPRIVATE`、`GONOPROXY` 或 `GONOSUMDB` 的私有 Module 不能使用本模式的公开 Go Proxy `SourceN` URL；即使指定 `-license` 也不能绕过。工具不会将这些私有路径发送给公开许可证元数据服务。首版尚未提供私有 Source 工作流。
 
-```spec
-URL:            https://example.org/sdk
-#!RemoteAsset:  sha256:<module-a-zip-sha256>
-Source0:        https://proxy.golang.org/example.org/sdk/a/@v/v1.2.3.zip#/module-0-v1.2.3.zip
-```
+Spec 中的 canonical Go Module 版本与 RPM 版本映射分开记录。正式版本去掉 `v`，预发布版本转换为 RPM `~`；pseudo-version 的 snapshot 日期使用本次打包日期，不使用 commit 时间。`+incompatible` 保留在 Go Module 身份中，不写入 RPM 版本文本。Go 版本转换不保证普遍无损或保序；不支持的预发布标签和 snapshot 格式会明确报错，不会静默改写。
 
-本地生成阶段可以在临时目录保存 ZIP 用于分析；ZIP 不作为仓库提交物。
-
-Source 按 module path 排序编号，不受参数顺序影响。每份 Source 都是固定版本的 Go Module
-Proxy ZIP URL，并紧邻 `#!RemoteAsset: sha256:...`。OBS service 在源码准备阶段下载并校验
-这些 URL；RPM 构建阶段不联网。生成器不会写入开发机 cache、凭据 URL、local ZIP 或额外
-lock manifest，也不要求维护者手工添加 `_service`。
-
-工具在私有 module/cache 中执行 `go mod download -json module@version`，设置
-`GOWORK=off`、`GOTOOLCHAIN=local`，保留用户的 Go 网络和校验配置。校验返回身份、
-`.info`、module 声明、ZIP 中实际 `go.mod`，并拒绝可选 Origin 中冲突的 tag 或
-pseudo-version hash。SHA256 只固定字节，并非独立的 release 身份认证；下载的
-信任仍取决于 Go proxy/checksum 配置。生成的公共 Source URL 会在发布前重新下载，并与本地
-验证下载的 ZIP 原始字节逐一比较。若代理返回不同 ZIP，或 direct-only module 无法从
-`proxy.golang.org` 获取，工具会失败，而不是生成 OBS 后续会拒绝的 hash。
-
-spec 分开保存 canonical Go version 与 RPM 兼容版本，并生成完整的两列
-`go_submodules` 表。正式版本去掉 `v`；预发布用 `~`；pseudo-version 使用**本次
-生成/打包日期**，不是上游 commit 时间。`+incompatible` 保留在 Go 身份中，不写入
-RPM 版本文本。转换不是无损、对所有情况都保序的 Go 版本替代；预发布标签内部含
-连字符、以及暂不支持的 snapshot revision 格式会明确失败，不偷偷改写。
-
-全部源码验证完成后才发布输出。已有目标路径一律拒绝，包括空目录。普通错误会
-清理私有临时源码，不发布成功 spec。Linux 内核和文件系统支持 `RENAME_NOREPLACE`
-时，完整 spec 目录通过一次原子 rename 发布；不支持时会失败且不覆盖已有路径。
-如果进程在发布前中断，下次调用只会清理带有 go2spec 所有权标记、且当前未被其他
-进程使用的 staging 目录并重试；活动 staging、无标记路径和无关用户路径不会被触碰。
-这保证命名空间发布的原子性，但不在没有显式 sync 时声称具备文件系统崩溃持久性；
-非 Linux 系统会拒绝合并模式发布。中断后没有最终 spec 的目录不能当作完整结果。
-
-### 许可证、依赖与构建审查
-
-不传 `-license` 时，按每个**固定 module 版本**获取元数据，并逐一核对识别到的
-许可证文件内容（仅规范 CRLF）。缺失或不一致直接报错，不写 `TODO`。只有人工审查
-全部源码的许可后才能使用 `-license`，语法校验不等于法律审查。
-匹配 Go 任一私有 module 保护设置——`GOPRIVATE`、`GONOPROXY` 或 `GONOSUMDB`——的
-module 不能使用本模式的公共 Go Module Proxy `SourceN` URL。工具会要求未来的私有
-Source 工作流，也不会将这些路径发送给公共许可证元数据服务。即使提供了
-`-license`，也不能绕过这一 Source 安全限制。识别 `LICENSE`、`LICENCE`、`COPYING`、
-`NOTICE` 及加点、连字符、下划线的文件名变体；各 module 的许可证放进独立子目录，
-避免多个 `LICENSE` 相互覆盖。
-
-依赖分析分别扫描 Linux `amd64`、`riscv64` 的 imports，使用本地 Go 命令的 release/tool
-build tags 和基线 CPU 特性，清空自定义 `GOFLAGS`、`GOEXPERIMENT`。生成 noarch 合并包时，
-两架构的 library package、BuildRequires 和 Requires 集合必须一致；架构差异会明确失败，
-不会把 arch-only provider 无条件写成所有架构都需要。标准库和实际交付的内部 library 不生成
-外部依赖；外部依赖保留**完整 package import path**，形成 `go(path)`。仅测试、命令、example
-使用的依赖只进入 BuildRequires；若交付的库也需要它，则进入 Requires。被 require、但未选入
-本 RPM 的 nested module 仍是外部依赖，不能按同仓库前缀误删。
-
-这不是 MVS，也不证明目标仓库存在 API 兼容的依赖。若要单独检查仓库复用情况，可使用
-[`repo-query`](repo-query.zh.md)，并明确提供发行版、仓库 URL 和架构。该诊断读取指定仓库的
-RPM `go(...)` Provides，不修改本 spec，也不会根据 Go Module 版本推断 RPM EVR 兼容性。
-
-
-spec 先装齐各份源码，再调用一次 `%go_generate_provides`，不手写普通 Provides，
-不因为根路径存在就虚构 root capability。显式 `%install` 替代默认单源码树安装。
-`%check` 在 GOPATH 模式下执行测试、禁止 Go 自动下载 module，不跳过失败的测试；
-但这些环境变量本身不会禁止上游测试代码主动访问网络。
+所有输入 Source 验证成功后才发布 spec。已存在的输出路径（包括空目录）一律拒绝覆盖。Linux 上如果内核和文件系统支持 `RENAME_NOREPLACE`，完整输出目录会通过原子 rename 发布；出错时清理私有临时源码。中断后仅清理带 go2spec 所有权标记、且未被其他进程使用的 staging 目录。此保证针对目录发布的原子性，不代表已显式保证文件系统断电持久性；非 Linux 平台拒绝此发布流程。没有最终 spec 的残留目录不能作为完整结果使用。
 
 ### 首版支持边界
 
-- ZIP 中必须有真实 `go.mod`，本地 Go 工具链必须足够新；不自动下载工具链，也不为
-  legacy module 合成 `go.mod`。
-- 拒绝 `replace`/`exclude`、未映射的 nested `go.mod`、父子 Source 归属冲突、源码
-  自带 `.goipath`，以及无法自动推导原生依赖的活动 Cgo 文件。这些情况需手工打包。
-- 仅接受保守的普通文件 ZIP 子集。链接、特殊权限、越界路径、local/central header
-  不一致、改变路径或类型的 extra field 会被拒绝，避免 Go 与系统 `unzip` 解释不同。
-- 目标构建环境需要 `go-rpm-macros >= 0.3`、`go`、`coreutils`、`unzip`。仍须在真实
-  openRuyi 环境构建，检查测试、安装后的 marker、归属 RPM 和 header capability。
-  生成成功或源码布局脚本测试通过，不等于这项验收通过。
-- 暂不实现自动选择 module、完整 module graph 兼容性求解和逐 module 更新。独立的
-  `repo-query` 命令可以诊断明确指定的目标仓库，但不会在 `pack` 中自动解析 provider，
-  也不会修改本 spec。[旧 updater 会拒绝带标记的合并 spec](update.zh.md#不支持聚合-spec)，
-  dry run 也拒绝；不要删除 `%global go2spec_combine 1` 绕过保护。
+- 所选 Module ZIP 必须包含真实 `go.mod`，本地 Go 工具链版本必须足够；工具不会自动下载工具链，也不会为旧版 Module 伪造 `go.mod`。
+- 拒绝 `replace`/`exclude`、没有明确映射的 nested `go.mod`、父子 Source 归属冲突、源码自带 `.goipath` marker，以及无法安全推断原生依赖的启用状态 Cgo 文件。此类情况需人工打包。
+- 只接受保守的普通文件 ZIP 格式；符号链接、特殊权限、越界路径、local/central header 不一致，以及可能让 Go 与系统 `unzip` 对路径/类型产生不同解释的 extra field 都会被拒绝。
+- 目标构建环境需要 `go-rpm-macros >= 0.3`、Go、coreutils 和 unzip。生成 spec 或通过本地布局测试不等于验收通过。
 
-## 真实 RPM 验收
+### 原生 RPM 验收
 
-普通 Go 测试集包含 `TestAggregateNativeFixture`：通过本地 file proxy 准备两个
-独立 module ZIP，调用 pack CLI 入口生成 spec，再禁用下载运行样本自身的 Go 测试。
-它不会因为没有 RPM 而跳过，但也**不声称构建出了 RPM**。
+必须在目标 RPM 构建环境中，使用已安装且完整性验证通过的 `go-rpm-macros >= 0.3`，对原样生成的 spec 执行 `rpmbuild -ba` 并正常运行 `%check`。不得使用 `--nodeps`、`--nocheck`、本地源码加载的宏或替代 rpmdb 绕过验收。至少在 `x86_64` 和 `riscv64` 检查：
 
-在 go2spec 源码目录执行下列命令，可把同一份样本导出给真正的 openRuyi 环境。
-输出必须是尚不存在的绝对路径：
+- OBS source service 下载并校验每个带 `#!RemoteAsset` 的固定 Source；构建阶段不联网。
+- 生成的 owning binary RPM 数量、Name、Version、Release 和 Arch 符合预期。
+- RPM payload 与每个固定 Source 解包后的预期文件逐项一致；`.goipath` marker 的集合和字节正确，并落在正确的 RPM 中。
+- RPM header 中每个 `go(import/path)` capability 的 Module 版本正确；未交付源码、命令、example 或 test-only package 不产生虚构 capability。
+- `%check` 和样本测试实际通过；许可证文件均保留，未出现文件覆盖、遗漏或意外文件。
+
+仓库提供可复现的 fixture 测试和原生验收脚本。在干净的 openRuyi 构建环境中创建全新的临时目录，用常规 Go 测试导出 fixture，再运行原生脚本：
 
 ```bash
-GO2SPEC_NATIVE_FIXTURE_DIR=/tmp/go2spec-native-fixture \
-  go test -count=1 -run '^TestAggregateNativeFixture$' .
+native_tmp=$(mktemp -d)
+fixture_dir="$native_tmp/fixture"
+build_dir="$native_tmp/build"
+GO2SPEC_NATIVE_FIXTURE_DIR="$fixture_dir" go test -run '^TestAggregateNativeFixture$' -count=1 .
+bash tests/native-combine.sh "$fixture_dir" "$build_dir"
 ```
 
-样本含 `v1.2.3` 的父 module 和 `v0.4.0` 的 nested `sub` module。聚合 RPM Version
-故意使用 `99.0`，用来发现错误回退到 `%{version}` 的情况。预期能力如下：
+fixture 测试会在 `fixture_dir` 生成 spec、固定源码 ZIP、预期 Provides 和预期测试列表。原生脚本检查已安装且未被修改的宏 RPM，在启用 `%check` 的情况下执行 `rpmbuild -ba`，并审计 RPM metadata、payload 文件、`.goipath` marker、许可证和测试结果。输出 `PASS` 且退出状态为 0 表示原生验收成功；输出 `BLOCKED` 且退出状态为 2 表示前置条件不足，尚未执行验收，不能视为通过；`FAIL` 表示验收失败。保留生成的构建目录和日志供 review。
 
-| `example.test/go2spec/fixture` 下的 import path 后缀 | RPM 版本 |
-|---|---|
-| `/base` | `1.2.3` |
-| `/sub` | `0.4.0` |
-| `/sub/leaf` | `0.4.0` |
-| `/submarine` | `1.2.3`，不能按字符串前缀误归给 `/sub` |
+### 许可证、依赖与构建审查
 
-根路径没有 package；命令、example、test-only 目录都不应产生 capability。
-父 module 的库实际导入 nested module，两个 module 都有测试。
-`expected-provides.txt` 只是核对清单，不是伪造的 `.goipath` 或 RPM header。
+不传 `-license` 时，按每个**固定 module 版本**获取元数据，并逐一核对识别到的许可证文件内容（仅规范 CRLF）。缺失或不一致直接报错。只有人工审查全部源码的许可后才能使用 `-license`。识别 `LICENSE`、`LICENCE`、`COPYING`、`NOTICE` 及加点、连字符、下划线的文件名变体；各 module 的许可证放进独立子目录，避免多个 `LICENSE` 相互覆盖。
 
-将整个导出目录和 `tests/native-combine.sh` 放到干净的 openRuyi 构建环境中，事先
-安装标准 RPM 构建配置及生成 spec 声明的 BuildRequires，再以构建用户运行：
+依赖分析分别扫描 Linux `amd64`、`riscv64` 的 imports，使用本地 Go 命令的 release/toolbuild tags 和基线 CPU 特性，清空自定义 `GOFLAGS`、`GOEXPERIMENT`。生成 noarch 合并包时，两架构的 library package、BuildRequires 和 Requires 集合必须一致；架构差异会明确失败。仅测试、命令、example 使用的依赖只进入 BuildRequires；若交付的库也需要它，则进入 Requires。
 
-```bash
-bash tests/native-combine.sh /tmp/go2spec-native-fixture /tmp/go2spec-native-build
-```
 
-构建目录同样必须尚不存在。脚本不安装软件，不删除旧目录，失败时保留日志与产物。
-它在访问 rpmdb 前先检查系统身份，然后核对已安装 go-rpm-macros 的 RPM 身份、
-版本和文件完整性。`0.3~rc2` 小于 `0.3`，会被拒绝，不改名、不使用 `--nodeps`。
-不从源码 `--load` 宏、不换 rpmdb、不禁用测试，也不改写 spec 的版本或依赖。
-
-只有真实 `rpmbuild -ba` 成功、归属 noarch RPM 正确、Go capabilities 与 payload
-marker 字节完全匹配、安装的源码与两份 ZIP 逐文件字节一致且没有多余源码文件、两份
-许可证未相互覆盖、构建日志中四个样本测试均通过、输入 hash 未改变，才输出 PASS。退出码 `2` 表示环境前提阻塞，不是通过或跳过验收。
-普通测试、脚本语法检查和拒绝路径测试，均不等于 native 成功路径已经验证。
