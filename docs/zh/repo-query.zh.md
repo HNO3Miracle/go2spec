@@ -141,7 +141,3 @@ go2spec repo-query \
 
 
 `repo-query` 读取仓库的 RPM-MD `primary` 包清单（不是逐个下载 RPM），只查询完整 package capability，并只考虑目标架构和 `noarch` 二进制包。当前支持 XML 和 gzip 格式的包清单，其他格式会明确报错。压缩 checksum/大小为必需项；仓库若提供 `open-checksum`、`open-size` 就会校验，缺少时仍限制解压大小并在报告中说明。
-
-## 已记录的签名仓库快照
-
-2026-11-03 的历史 openRuyi 查询分别验证了 `x86_64` 和 `riscv64` 仓库签名。[验证记录和 JSON 证据](../../validation/repo-query-openruyi-2026-11-03.md)保存了快照身份及精确 Provider 结果，仅适用于记录中的日期；查询当前仓库状态时应重新运行。

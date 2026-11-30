@@ -133,8 +133,6 @@ bash tests/native-combine.sh "$fixture_dir" "$build_dir"
 
 The fixture test creates the spec, fixed source ZIPs, expected Provides and expected test list in `fixture_dir`. The native script checks the installed and unmodified macro RPM, runs `rpmbuild -ba` with `%check` enabled, and audits RPM metadata, payload files, `.goipath` markers, licenses and test results. `PASS` with exit status 0 means native acceptance succeeded. `BLOCKED` with exit status 2 means prerequisites were unavailable and acceptance was not performed; it is not a pass. `FAIL` indicates an acceptance failure. Preserve the resulting build directory and logs for review.
 
-These records are part of the current validation boundaries. Historical roadmap, task response and repository-snapshot results are kept in the [`validation` archive](../../validation/README.md); they do not describe the current branch or official release status.
-
 ### Licenses, dependencies and build review
 
 Without `-license`, metadata is retrieved for each **pinned Module version**, and the contents of every detected license file are checked (with CRLF normalization only). Missing or inconsistent files are errors. Use `-license` only after manually reviewing the licenses for all source code. `LICENSE`, `LICENCE`, `COPYING`, `NOTICE`, and filename variants with dots, hyphens or underscores are recognized; each Module's licenses are placed in a separate subdirectory to prevent multiple `LICENSE` files from overwriting one another.

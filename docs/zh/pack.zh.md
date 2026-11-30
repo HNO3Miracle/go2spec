@@ -133,8 +133,6 @@ bash tests/native-combine.sh "$fixture_dir" "$build_dir"
 
 fixture 测试会在 `fixture_dir` 生成 spec、固定源码 ZIP、预期 Provides 和预期测试列表。原生脚本检查已安装且未被修改的宏 RPM，在启用 `%check` 的情况下执行 `rpmbuild -ba`，并审计 RPM metadata、payload 文件、`.goipath` marker、许可证和测试结果。输出 `PASS` 且退出状态为 0 表示原生验收成功；输出 `BLOCKED` 且退出状态为 2 表示前置条件不足，尚未执行验收，不能视为通过；`FAIL` 表示验收失败。保留生成的构建目录和日志供 review。
 
-这些记录属于当前验证边界的一部分。历史路线、任务回应和仓库快照结果保存在 [`validation` 归档](../../validation/README.zh.md)，不代表当前分支或官方发行状态。
-
 ### 许可证、依赖与构建审查
 
 不传 `-license` 时，按每个**固定 module 版本**获取元数据，并逐一核对识别到的许可证文件内容（仅规范 CRLF）。缺失或不一致直接报错。只有人工审查全部源码的许可后才能使用 `-license`。识别 `LICENSE`、`LICENCE`、`COPYING`、`NOTICE` 及加点、连字符、下划线的文件名变体；各 module 的许可证放进独立子目录，避免多个 `LICENSE` 相互覆盖。

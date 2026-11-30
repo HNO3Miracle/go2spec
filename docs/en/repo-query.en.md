@@ -139,7 +139,3 @@ For `--spec`, the command processes literal `BuildRequires` and `Requires` for t
 The tool does not execute RPM macros or fully expand a spec. Macro-based dependencies and ordinary `%if` conditions that cannot be safely evaluated are reported as `unknown` and cause a non-zero exit.
 
 `repo-query` reads the repository's RPM-MD `primary` package listing (it does not download individual RPMs), matches full package capabilities, and considers only binary packages for the target architecture and `noarch`. The package listing currently supports XML and gzip formats; other formats produce an explicit error. A compressed checksum and size are required; if the repository provides `open-checksum` or `open-size`, those are verified, and decompression remains size-limited when either field is absent.
-
-## Recorded signed-repository snapshot
-
-A historical openRuyi query on 2026-11-03 verified signatures for both `x86_64` and `riscv64`. The [validation record and JSON evidence](../../validation/repo-query-openruyi-2026-11-03.en.md) preserve the snapshot identities and exact provider results. They describe those dated snapshots only; rerun the query for current repository state.
