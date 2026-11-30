@@ -99,6 +99,7 @@ go2spec update -j 4 /path/to/SPECS
 | 内容 | English | 中文 |
 |---|---|---|
 | 主 README | [README.md](README.md) | [README.zh.md](README.zh.md) |
+| 打包实例 | [docs/en/pack-workflow.en.md](docs/en/pack-workflow.en.md) | [docs/zh/pack-workflow.zh.md](docs/zh/pack-workflow.zh.md) |
 | `module-select` 命令 | [docs/en/module-select.en.md](docs/en/module-select.en.md) | [docs/zh/module-select.zh.md](docs/zh/module-select.zh.md) |
 | `pack` 命令 | [docs/en/pack.en.md](docs/en/pack.en.md) | [docs/zh/pack.zh.md](docs/zh/pack.zh.md) |
 | `repo-query` 命令 | [docs/en/repo-query.en.md](docs/en/repo-query.en.md) | [docs/zh/repo-query.zh.md](docs/zh/repo-query.zh.md) |
