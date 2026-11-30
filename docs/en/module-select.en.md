@@ -2,9 +2,9 @@
 
 [![English](https://img.shields.io/badge/docs-English-blue)](../en/module-select.en.md)
 
-In openRuyi's current Go RPM packaging system, each Module uses its own selected release and corresponding source, and the selected Modules are finally combined into one RPM. Packaging a multi-Module project therefore requires substantial Module selection.
+In openRuyi's current Go RPM packaging system, the strategy is **for each Module to use its selected release and corresponding source, and finally combine them into one RPM.** Packaging a multi-Module package therefore requires substantial Module selection.
 
-`module-select` helps select Modules for a specified Go project. It reports **candidate dependency Modules**, their versions and the evidence for them. It is advisory only: it does not decide the final package list, generate a spec, or update an existing spec.
+`module-select` helps select Modules for a specified Go project and reports **candidate dependency Modules**, their versions and the evidence for them.
 
 ## Usage
 
@@ -40,9 +40,9 @@ Each candidate report includes:
 - the minimum Go version required by the dependency Module, if it declares a `go` directive;
 - any retraction reason Go reports for the selected Module version.
 
-The command preserves the requested pin; it does not choose another project version. The dependency graph command asks Go to include retraction metadata (`go list -m -json -retracted all`). Package analysis runs with `-mod=readonly`: it does not add missing requirements to the extracted `go.mod`, and an imported module missing from the pinned graph is reported as an error.
+The command preserves the requested pin; it does not choose another project version. The dependency graph command asks Go to include retraction metadata (`go list -m -json -retracted all`). Package analysis runs with `-mod=readonly`: it does not add missing requirements to the extracted `go.mod`, and an imported Module missing from the pinned graph is reported as an error. A pinned project must also include the required `go.sum` entries; missing checksums can make analysis fail even when `go.mod` declares the dependency.
 
-In particular, `graph-only` means only that a Module appears in the resolved graph; no actual package import was observed. `declared-unused` means the root `go.mod` lists the Module but no actual import evidence was found. Test-only imports can be build-dependency clues, but do not prove a runtime dependency. The tool does not automatically equate Go versions with RPM EVRs or Module versions with API compatibility.
+In particular, `graph-only` means only that a Module appears in the graph; no actual package import was observed. `declared-unused` means the root `go.mod` declares the Module but no actual package import evidence was found.
 
 | Label | Meaning |
 |---|---|
@@ -54,20 +54,93 @@ In particular, `graph-only` means only that a Module appears in the resolved gra
 | `production-import,test-import` | Used by both production and test code. |
 | `production-import,test-import,transitive` | Has multiple usage relationships. |
 
-`module-select` only lists candidates and reasons. Maintainers review the report and explicitly choose the `module@version` values for the combine input.
+`module-select` only lists candidates and reasons. Maintainers must still explicitly choose `module@version` values as the combine input.
 
-If the root `go.mod` contains `replace` or `exclude`, this mode refuses to guess the effect of replaced sources or exclusions. Incomplete package analysis, invalid metadata, source-verification failures or architecture-analysis failures make the command exit nonzero.
+If the root `go.mod` contains `replace` or `exclude`, this mode explicitly refuses to guess the effect of replaced sources or exclusion rules. If Go package analysis is incomplete, metadata is invalid, source verification fails or architecture analysis fails, the command exits with a nonzero status.
 
 ## Example
 
 Pin and analyze the Azure SDK `azidentity` Module:
 
 ```bash
-go2spec module-select --format text \
+go2spec module-select --format json \
   github.com/Azure/azure-sdk-for-go/sdk/azidentity@v1.8.1
 ```
 
-The JSON-validated result reported that the project pin and resolved version were both `v1.8.1`, with **36 Module graph candidates**. The actual candidates under the same `github.com/Azure/azure-sdk-for-go/sdk` import root included:
+```json
+Version: 2026-11-23 9ccbdd1
+{
+  "schema": 1,
+  "project": {
+    "path": "github.com/Azure/azure-sdk-for-go/sdk/azidentity",
+    "requested_pin": "v1.8.1",
+    "resolved_version": "v1.8.1"
+  },
+  "project_go_version": "1.18",
+  "package_scope": [
+    "./..."
+  ],
+  "architectures": [
+    "amd64",
+    "riscv64"
+  ],
+  "candidates": [
+    {
+      "path": "github.com/Azure/azure-sdk-for-go/sdk/azcore",
+      "declared_requirement": "v1.17.0",
+      "requirement_directness": "direct",
+      "selected_version": "v1.17.0",
+      "go_version": "1.18",
+      "usage": [
+        "production-import",
+        "test-import"
+      ],
+      "architectures": [
+        {
+          "architecture": "amd64",
+          "production_imports": [
+            "github.com/Azure/azure-sdk-for-go/sdk/azcore",
+            "github.com/Azure/azure-sdk-for-go/sdk/azcore/arm/runtime",
+            "github.com/Azure/azure-sdk-for-go/sdk/azcore/cloud",
+            "github.com/Azure/azure-sdk-for-go/sdk/azcore/policy",
+            "github.com/Azure/azure-sdk-for-go/sdk/azcore/runtime",
+            "github.com/Azure/azure-sdk-for-go/sdk/azcore/streaming"
+          ],
+          "test_imports": [
+            "github.com/Azure/azure-sdk-for-go/sdk/azcore",
+            "github.com/Azure/azure-sdk-for-go/sdk/azcore/cloud",
+            "github.com/Azure/azure-sdk-for-go/sdk/azcore/log",
+            "github.com/Azure/azure-sdk-for-go/sdk/azcore/policy",
+            "github.com/Azure/azure-sdk-for-go/sdk/azcore/runtime",
+            "github.com/Azure/azure-sdk-for-go/sdk/azcore/to"
+          ]
+        },
+        {
+          "architecture": "riscv64",
+          "production_imports": [
+            "github.com/Azure/azure-sdk-for-go/sdk/azcore",
+            "github.com/Azure/azure-sdk-for-go/sdk/azcore/arm/runtime",
+            "github.com/Azure/azure-sdk-for-go/sdk/azcore/cloud",
+            "github.com/Azure/azure-sdk-for-go/sdk/azcore/policy",
+            "github.com/Azure/azure-sdk-for-go/sdk/azcore/runtime",
+            "github.com/Azure/azure-sdk-for-go/sdk/azcore/streaming"
+          ],
+          "test_imports": [
+            "github.com/Azure/azure-sdk-for-go/sdk/azcore",
+            "github.com/Azure/azure-sdk-for-go/sdk/azcore/cloud",
+            "github.com/Azure/azure-sdk-for-go/sdk/azcore/log",
+            "github.com/Azure/azure-sdk-for-go/sdk/azcore/policy",
+            "github.com/Azure/azure-sdk-for-go/sdk/azcore/runtime",
+            "github.com/Azure/azure-sdk-for-go/sdk/azcore/to"
+          ]
+        }
+      ]
+    },
+
+ ...
+```
+
+The JSON validation result showed that the project pin and the Go-resolved version were both `v1.8.1`, and reported **36 Module graph candidates**. The actual candidates belonging to the same `github.com/Azure/azure-sdk-for-go/sdk` import root include:
 
 | Candidate Module | Go-selected version | Root `go.mod` requirement | Usage evidence |
 |---|---:|---|---|
@@ -75,46 +148,6 @@ The JSON-validated result reported that the project pin and resolved version wer
 | `.../sdk/internal` | `v1.10.0` | direct `v1.10.0` | Production and test imports on amd64 and riscv64 |
 | `.../sdk/azidentity/cache` | `v0.3.1` | direct `v0.3.1` | Test imports on amd64 and riscv64 |
 
-The root Module is the explicitly specified `.../sdk/azidentity@v1.8.1`. In this example, the maintainer chose the root Module and the three candidates above; other graph entries such as Microsoft Authentication Library and `golang.org/x/*` were not added as Sources and remain external RPM dependency candidates.
-
-The exact selected versions were then passed to the existing `pack -combine` command in a new temporary directory:
-
-```bash
-out=$(mktemp -d /tmp/go2spec-module-select-pack.XXXXXX)
-cd "$out"
-go2spec pack \
-  -combine github.com/Azure/azure-sdk-for-go/sdk \
-  -url https://github.com/Azure/azure-sdk-for-go \
-  -package_name go-azure-sdk-auth-selection-demo \
-  -package_version 20261117 \
-  github.com/Azure/azure-sdk-for-go/sdk/azidentity@v1.8.1 \
-  github.com/Azure/azure-sdk-for-go/sdk/azcore@v1.17.0 \
-  github.com/Azure/azure-sdk-for-go/sdk/internal@v1.10.0 \
-  github.com/Azure/azure-sdk-for-go/sdk/azidentity/cache@v0.3.1
-```
-
-The generated version mapping is separate from the aggregate RPM `Version`:
-
-```spec
-Version: 20261117
-%global go_submodules %{expand:
-github.com/Azure/azure-sdk-for-go/sdk/azcore 1.17.0
-github.com/Azure/azure-sdk-for-go/sdk/azidentity 1.8.1
-github.com/Azure/azure-sdk-for-go/sdk/azidentity/cache 0.3.1
-github.com/Azure/azure-sdk-for-go/sdk/internal 1.10.0
-}
-#!RemoteAsset: sha256:c95138b1a47c41965adc4d70ef708142902bd7867918080d458cc905a8c75dff
-Source0: https://proxy.golang.org/github.com/!azure/azure-sdk-for-go/sdk/azcore/@v/v1.17.0.zip#/module-0-v1.17.0.zip
-#!RemoteAsset: sha256:526d50227dc8b764883980827fdd9192adc18f154033c5e58cc331f1dc1f87f5
-Source1: https://proxy.golang.org/github.com/!azure/azure-sdk-for-go/sdk/azidentity/@v/v1.8.1.zip#/module-1-v1.8.1.zip
-#!RemoteAsset: sha256:77d6b79af70fdd3bc6d2f5cfe7c5083bb0b411daac190386fdbb175241bdede7
-Source2: https://proxy.golang.org/github.com/!azure/azure-sdk-for-go/sdk/azidentity/cache/@v/v0.3.1.zip#/module-2-v0.3.1.zip
-#!RemoteAsset: sha256:0a9b4fe658e348b9a6535b1ae0698fa5cf5ba9ba3710530edbdc763eeffe2d24
-Source3: https://proxy.golang.org/github.com/!azure/azure-sdk-for-go/sdk/internal/@v/v1.10.0.zip#/module-3-v1.10.0.zip
-```
-
-The generated directory contains one spec file of 6,485 bytes. Its SHA256 is `ce0eafd18fca6739394b15b5c6c9180bb3112e5aa5567b7662bb892106140d37`.
-
-This example verifies candidate analysis and spec generation only. It does not include an RPM build, OBS source-service acceptance or API-compatibility verification. The generated spec still needs maintainer review and a build in the target environment.
+The project root Module is the explicitly specified `.../sdk/azidentity@v1.8.1`. In this example, the maintainer selected the root Module and the three candidates above; other graph entries such as Microsoft Authentication Library and `golang.org/x/*` were not added as Sources and remain external RPM dependency candidates.
 
 The existing explicit-Source workflow is described in the [pack guide](pack.en.md#select-separate-releases-for-multiple-modules-and-combine-them-into-one-rpm).

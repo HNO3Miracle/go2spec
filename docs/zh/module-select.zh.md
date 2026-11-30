@@ -4,7 +4,7 @@
 
 在 openRuyi 目前的 go rpm 包打包体系中，采取的策略是**各个 module 使用自己选定的正式版本和对应源码，最后组合到一个 RPM。**在打包多 module 包过程中，需要进行大量的 module 选择。
 
-`module-select` 用于**根据指定 Go 项目辅助选择 Module**，报告**候选依赖 Module**、版本和依据。它只提供辅助信息，不决定最终打包清单、不生成 spec，也不更新已有 spec。
+`module-select` 用于**根据指定 Go 项目辅助选择 Module**，报告**候选依赖 Module**、版本和依据。
 
 ## 用法
 
@@ -40,9 +40,9 @@ go2spec module-select \
 - 依赖 Module 声明的最低 Go 版本（如果有 `go` 指令）；
 - Go 报告的所选 Module 版本撤回原因（如果有）。
 
-命令保留请求中固定的项目版本，不会自行选择其他版本。依赖图查询会要求 Go 返回撤回信息（`go list -m -json -retracted all`）。package 分析使用 `-mod=readonly`：不会向解压的 `go.mod` 自动补入缺失依赖；若代码导入的 Module 不在固定依赖图中，命令会报错。
+命令保留请求中固定的项目版本，不会自行选择其他版本。依赖图查询会要求 Go 返回撤回信息（`go list -m -json -retracted all`）。package 分析使用 `-mod=readonly`：不会向解压的 `go.mod` 自动补入缺失依赖；若代码导入的 Module 不在固定依赖图中，命令会报错。固定项目还必须包含所需的 `go.sum` 条目；即使 `go.mod` 已声明依赖，缺失 checksum 也可能导致分析失败。
 
-特别是，`graph-only` 只说明 Module 出现在解析图里，没有观察到实际 package import；`declared-unused` 表示根 `go.mod` 有声明但扫描中没有实际 import 证据。测试专用 imports 可以是构建依赖线索，但不能据此断言它们是运行时依赖。Go 版本与 RPM EVR、Module 版本与 API 兼容性之间均不作自动等价推断。
+特别是，`graph-only` 只说明 Module 出现在解析图里，没有观察到实际 package import；`declared-unused` 表示根 `go.mod` 有声明但扫描中没有实际 import 证据。
 
 | 标签                                       | 含义                                           |
 | ------------------------------------------ | ---------------------------------------------- |
@@ -63,9 +63,86 @@ go2spec module-select \
 固定 Azure SDK `azidentity` Module 版本并分析：
 
 ```bash
-go2spec module-select --format text \
+go2spec module-select --format json \
   github.com/Azure/azure-sdk-for-go/sdk/azidentity@v1.8.1
 ```
+
+```json
+Version: 2026-11-23 9ccbdd1
+{
+  "schema": 1,
+  "project": {
+    "path": "github.com/Azure/azure-sdk-for-go/sdk/azidentity",
+    "requested_pin": "v1.8.1",
+    "resolved_version": "v1.8.1"
+  },
+  "project_go_version": "1.18",
+  "package_scope": [
+    "./..."
+  ],
+  "architectures": [
+    "amd64",
+    "riscv64"
+  ],
+  "candidates": [
+    {
+      "path": "github.com/Azure/azure-sdk-for-go/sdk/azcore",
+      "declared_requirement": "v1.17.0",
+      "requirement_directness": "direct",
+      "selected_version": "v1.17.0",
+      "go_version": "1.18",
+      "usage": [
+        "production-import",
+        "test-import"
+      ],
+      "architectures": [
+        {
+          "architecture": "amd64",
+          "production_imports": [
+            "github.com/Azure/azure-sdk-for-go/sdk/azcore",
+            "github.com/Azure/azure-sdk-for-go/sdk/azcore/arm/runtime",
+            "github.com/Azure/azure-sdk-for-go/sdk/azcore/cloud",
+            "github.com/Azure/azure-sdk-for-go/sdk/azcore/policy",
+            "github.com/Azure/azure-sdk-for-go/sdk/azcore/runtime",
+            "github.com/Azure/azure-sdk-for-go/sdk/azcore/streaming"
+          ],
+          "test_imports": [
+            "github.com/Azure/azure-sdk-for-go/sdk/azcore",
+            "github.com/Azure/azure-sdk-for-go/sdk/azcore/cloud",
+            "github.com/Azure/azure-sdk-for-go/sdk/azcore/log",
+            "github.com/Azure/azure-sdk-for-go/sdk/azcore/policy",
+            "github.com/Azure/azure-sdk-for-go/sdk/azcore/runtime",
+            "github.com/Azure/azure-sdk-for-go/sdk/azcore/to"
+          ]
+        },
+        {
+          "architecture": "riscv64",
+          "production_imports": [
+            "github.com/Azure/azure-sdk-for-go/sdk/azcore",
+            "github.com/Azure/azure-sdk-for-go/sdk/azcore/arm/runtime",
+            "github.com/Azure/azure-sdk-for-go/sdk/azcore/cloud",
+            "github.com/Azure/azure-sdk-for-go/sdk/azcore/policy",
+            "github.com/Azure/azure-sdk-for-go/sdk/azcore/runtime",
+            "github.com/Azure/azure-sdk-for-go/sdk/azcore/streaming"
+          ],
+          "test_imports": [
+            "github.com/Azure/azure-sdk-for-go/sdk/azcore",
+            "github.com/Azure/azure-sdk-for-go/sdk/azcore/cloud",
+            "github.com/Azure/azure-sdk-for-go/sdk/azcore/log",
+            "github.com/Azure/azure-sdk-for-go/sdk/azcore/policy",
+            "github.com/Azure/azure-sdk-for-go/sdk/azcore/runtime",
+            "github.com/Azure/azure-sdk-for-go/sdk/azcore/to"
+          ]
+        }
+      ]
+    },
+      
+ ...
+```
+
+
+
+
 
 JSON 校验结果中，根项目 pin 与 Go 解析版本均为 `v1.8.1`，共报告 **36 个 module graph 候选**。与打包目标同属 `github.com/Azure/azure-sdk-for-go/sdk` 的实际候选包括：
 
@@ -76,46 +153,6 @@ JSON 校验结果中，根项目 pin 与 Go 解析版本均为 `v1.8.1`，共报
 | `.../sdk/azidentity/cache` | `v0.3.1` | direct `v0.3.1` | amd64、riscv64 上均为测试 import |
 
 项目根 Module 是明确指定的 `.../sdk/azidentity@v1.8.1`。示例中由维护者选择根 Module 和上面三个同 root 候选；Microsoft Authentication Library、`golang.org/x/*` 等其他 graph 项未加入 Sources，而作为外部 RPM 依赖候选保留。
-
-之后在全新的临时目录中，将人工选择的确切版本传给现有 `pack -combine`：
-
-```bash
-out=$(mktemp -d /tmp/go2spec-module-select-pack.XXXXXX)
-cd "$out"
-go2spec pack \
-  -combine github.com/Azure/azure-sdk-for-go/sdk \
-  -url https://github.com/Azure/azure-sdk-for-go \
-  -package_name go-azure-sdk-auth-selection-demo \
-  -package_version 20261117 \
-  github.com/Azure/azure-sdk-for-go/sdk/azidentity@v1.8.1 \
-  github.com/Azure/azure-sdk-for-go/sdk/azcore@v1.17.0 \
-  github.com/Azure/azure-sdk-for-go/sdk/internal@v1.10.0 \
-  github.com/Azure/azure-sdk-for-go/sdk/azidentity/cache@v0.3.1
-```
-
-生成 spec 的版本映射示例如下（聚合 RPM `Version` 与 Module 版本明确分开）：
-
-```spec
-Version: 20261117
-%global go_submodules %{expand:
-github.com/Azure/azure-sdk-for-go/sdk/azcore 1.17.0
-github.com/Azure/azure-sdk-for-go/sdk/azidentity 1.8.1
-github.com/Azure/azure-sdk-for-go/sdk/azidentity/cache 0.3.1
-github.com/Azure/azure-sdk-for-go/sdk/internal 1.10.0
-}
-#!RemoteAsset: sha256:c95138b1a47c41965adc4d70ef708142902bd7867918080d458cc905a8c75dff
-Source0: https://proxy.golang.org/github.com/!azure/azure-sdk-for-go/sdk/azcore/@v/v1.17.0.zip#/module-0-v1.17.0.zip
-#!RemoteAsset: sha256:526d50227dc8b764883980827fdd9192adc18f154033c5e58cc331f1dc1f87f5
-Source1: https://proxy.golang.org/github.com/!azure/azure-sdk-for-go/sdk/azidentity/@v/v1.8.1.zip#/module-1-v1.8.1.zip
-#!RemoteAsset: sha256:77d6b79af70fdd3bc6d2f5cfe7c5083bb0b411daac190386fdbb175241bdede7
-Source2: https://proxy.golang.org/github.com/!azure/azure-sdk-for-go/sdk/azidentity/cache/@v/v0.3.1.zip#/module-2-v0.3.1.zip
-#!RemoteAsset: sha256:0a9b4fe658e348b9a6535b1ae0698fa5cf5ba9ba3710530edbdc763eeffe2d24
-Source3: https://proxy.golang.org/github.com/!azure/azure-sdk-for-go/sdk/internal/@v/v1.10.0.zip#/module-3-v1.10.0.zip
-```
-
-实际生成的目录只有一个 spec，文件大小 6,485 bytes，SHA256 为 `ce0eafd18fca6739394b15b5c6c9180bb3112e5aa5567b7662bb892106140d37`。
-
-此示例只验证候选分析和 spec 生成，没有进行 RPM 构建、OBS source-service 验收或 API 兼容性验证。生成的 spec 仍需维护者 review，并在目标环境构建。
 
 
 
