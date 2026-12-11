@@ -107,7 +107,8 @@ Spec 中的 canonical Go Module 版本与 RPM 版本映射分开记录。正式�
 ### 首版支持边界
 
 - 所选 Module ZIP 必须包含真实 `go.mod`，本地 Go 工具链版本必须足够；工具不会自动下载工具链，也不会为旧版 Module 伪造 `go.mod`。
-- 拒绝 `replace`/`exclude`、没有明确映射的 nested `go.mod`、父子 Source 归属冲突、源码自带 `.goipath` marker，以及无法安全推断原生依赖的启用状态 Cgo 文件。此类情况需人工打包。
+- `replace` 仅在两种情况下接受：指向同一项目内被替换模块自身的目录（如 `..`、`../sibling`），无论该模块是否一并选择；或指向模块源码中不存在的目录（如 `./FORBIDDEN_DEPENDENCY` 这类占位），且所选 package 均未导入被替换模块。与 Go 一致，限定版本的指令（`old v1.2.3 => ...`）在模块要求其他版本时不生效。GOPATH 构建会忽略这些指令；所选兄弟模块的版本可能与上游测试时的仓库快照不同，必须运行 `%check`。
+- 拒绝其他 `replace`、`exclude`、没有明确映射的 nested `go.mod`、父子 Source 归属冲突、源码自带 `.goipath` marker，以及无法安全推断原生依赖的启用状态 Cgo 文件。此类情况需人工打包。
 - 只接受保守的普通文件 ZIP 格式；符号链接、特殊权限、越界路径、local/central header 不一致，以及可能让 Go 与系统 `unzip` 对路径/类型产生不同解释的 extra field 都会被拒绝。
 - 目标构建环境需要 `go-rpm-macros >= 0.3`、Go、coreutils 和 unzip。生成 spec 或通过本地布局测试不等于验收通过。
 

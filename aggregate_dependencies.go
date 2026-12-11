@@ -33,6 +33,10 @@ func aggregateDependencies(ctx context.Context, work string, plan *aggregatePlan
 	if version.Compare(strings.TrimSpace(string(out)), "go"+plan.GoVersion) < 0 {
 		return fmt.Errorf("selected modules require Go >= %s; automatic toolchain download is disabled", plan.GoVersion)
 	}
+	forbidden, err := checkLocalReplaces(*plan)
+	if err != nil {
+		return err
+	}
 	buildDeps, runDeps := make(map[string]bool), make(map[string]bool)
 	var baselineBuild, baselineRun, baselineLibraries []string
 	baselineSet := false
@@ -94,6 +98,9 @@ func aggregateDependencies(ctx context.Context, work string, plan *aggregatePlan
 					}
 					if aggregateOwnsImport(*plan, dep) {
 						return fmt.Errorf("%s (%s): selected source does not provide internal import %s", pkg.Path, arch, dep)
+					}
+					if forbiddenImport(*plan, forbidden, pkg.Path, dep) {
+						return fmt.Errorf("%s (%s): import %s is replaced by a missing directory in a selected go.mod", pkg.Path, arch, dep)
 					}
 					if !safeImportCapability(dep) {
 						return fmt.Errorf("%s: unsupported external import %q", pkg.Path, dep)
