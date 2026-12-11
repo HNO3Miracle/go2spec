@@ -107,7 +107,8 @@ The spec is published only after every input Source is verified. Existing output
 ### Initial support boundaries
 
 - Each selected Module ZIP must contain a real `go.mod`, and the local Go toolchain must be sufficiently new. The tool does not download a toolchain or fabricate a `go.mod` for older Modules.
-- `replace`/`exclude`, nested `go.mod` files without an explicit mapping, parent/child Source ownership conflicts, source-provided `.goipath` markers, and enabled Cgo files whose native dependencies cannot be safely inferred are rejected; these cases require manual packaging.
+- `replace` directives are accepted only when they point at the replaced module's own directory in the same project (`..`, `../sibling`), whether or not that module is selected, or at a directory that is absent from the module source (a tripwire such as `./FORBIDDEN_DEPENDENCY`) and no selected package imports the replaced module. As in Go, a replacement of one version (`old v1.2.3 => ...`) does not apply when the module requires another version. The GOPATH build ignores them; run `%check`, because the selected sibling version may differ from the repository snapshot upstream tested against.
+- Other `replace` directives, `exclude`, nested `go.mod` files without an explicit mapping, parent/child Source ownership conflicts, source-provided `.goipath` markers, and enabled Cgo files whose native dependencies cannot be safely inferred are rejected; these cases require manual packaging.
 - Only conservative ordinary-file ZIPs are accepted. Symlinks, special permissions, path traversal, mismatched local/central headers, and extra fields that could make Go and system `unzip` interpret paths or file types differently are rejected.
 - The target build environment requires `go-rpm-macros >= 0.3`, Go, coreutils and unzip. Spec generation or a local layout test is not acceptance.
 

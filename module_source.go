@@ -33,6 +33,7 @@ type moduleSource struct {
 	GoVersion    string
 	Requires     []module.Version
 	LicenseFiles []string
+	Replaces     []localReplace
 }
 
 type moduleDownload struct {
@@ -173,9 +174,26 @@ func verifyModuleSource(ctx context.Context, work string, mod module.Version, da
 	if parsed.Module == nil || parsed.Module.Mod.Path != mod.Path {
 		return fail(fmt.Errorf("module directive differs from the requested path"))
 	}
-	// GOPATH builds cannot reproduce replacement or exclusion semantics.
-	if len(parsed.Replace) != 0 || len(parsed.Exclude) != 0 {
-		return fail(fmt.Errorf("replace/exclude directives require manual source and dependency review"))
+	// GOPATH builds cannot reproduce replacement or exclusion semantics. Local
+	// replace directives are checked once all selected modules are known.
+	if len(parsed.Exclude) != 0 {
+		return fail(fmt.Errorf("exclude directives require manual source and dependency review"))
+	}
+	required := make(map[string]string, len(parsed.Require))
+	for _, r := range parsed.Require {
+		required[r.Mod.Path] = r.Mod.Version
+	}
+	var replaces []localReplace
+	for _, r := range parsed.Replace {
+		// A replacement of one version does not apply when another version is
+		// required.
+		if v, ok := required[r.Old.Path]; ok && r.Old.Version != "" && r.Old.Version != v {
+			continue
+		}
+		if r.New.Version != "" || !modfile.IsDirectoryPath(r.New.Path) || filepath.IsAbs(r.New.Path) {
+			return fail(fmt.Errorf("replace %s => %s requires manual source and dependency review", r.Old.Path, r.New.Path))
+		}
+		replaces = append(replaces, localReplace{Old: r.Old.Path, Dir: r.New.Path})
 	}
 	if _, err := modzip.CheckZip(mod, result.Zip); err != nil {
 		return fail(err)
@@ -232,7 +250,7 @@ func verifyModuleSource(ctx context.Context, work string, mod module.Version, da
 	return moduleSource{
 		Module: mod, RPMVersion: rpmVersion,
 		FileName: fileName, SourceURL: sourceURL,
-		SHA256: hash, Zip: result.Zip, Dir: dir, GoVersion: goVersion, Requires: requires,
+		SHA256: hash, Zip: result.Zip, Dir: dir, GoVersion: goVersion, Requires: requires, Replaces: replaces,
 	}, nil
 }
 

@@ -154,7 +154,7 @@ func TestVerifyModuleSourceRejectsInconsistentArtifacts(t *testing.T) {
 				delete(files, "go.mod")
 			case "replace", "exclude":
 				if kind == "replace" {
-					files["go.mod"] += "replace example.test/other => ../other\n"
+					files["go.mod"] += "replace example.test/other => example.test/fork v1.0.0\n"
 				} else {
 					files["go.mod"] += "exclude example.test/other v1.0.0\n"
 				}
