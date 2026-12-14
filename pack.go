@@ -1198,6 +1198,9 @@ func mainPack(args []string, usage func()) int {
 	flagSet.StringVar(&combineLicense, "license", "", "Reviewed SPDX expression for all -combine sources; otherwise require matching versioned license metadata")
 	flagSet.StringVar(&combineURL, "url", "", "Upstream project homepage for -combine")
 
+	var combineSkipTests stringListFlag
+	flagSet.Var(&combineSkipTests, "skip_tests", "Import path, or prefix ending in /..., whose tests -combine leaves out of %check; may be repeated")
+
 	// Actual pack starts here
 
 	// Parse flags
@@ -1229,6 +1232,14 @@ func mainPack(args []string, usage func()) int {
 			return 1
 		}
 		req.URL = combineURL
+		for _, skip := range combineSkipTests {
+			prefix := strings.TrimSuffix(skip, "/...")
+			if !safeImportCapability(prefix) || !importWithin(prefix, req.Root) {
+				log.Printf("combine: -skip_tests %q is not an import path below %s", skip, req.Root)
+				return 1
+			}
+		}
+		req.SkipTests = combineSkipTests
 		dir, err := os.Getwd()
 		if err != nil {
 			log.Print(err)

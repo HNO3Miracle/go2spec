@@ -6,8 +6,11 @@ import (
 	"context"
 	"encoding/binary"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"io"
+	"io/fs"
+	"log"
 	"net/http"
 	"net/url"
 	"os"
@@ -19,6 +22,7 @@ import (
 
 	"golang.org/x/mod/modfile"
 	"golang.org/x/mod/module"
+	"golang.org/x/mod/semver"
 	modzip "golang.org/x/mod/zip"
 )
 
@@ -34,6 +38,7 @@ type moduleSource struct {
 	Requires     []module.Version
 	LicenseFiles []string
 	Replaces     []localReplace
+	Repository   string // VCS URL reported by the proxy, if any
 }
 
 type moduleDownload struct {
@@ -49,6 +54,7 @@ type moduleDownload struct {
 // These optional Go metadata fields are consistency checks, not a replacement
 // for Go's download/checksum verification or proof from an independent VCS read.
 type moduleOrigin struct {
+	URL  string
 	Hash string
 	Ref  string
 }
@@ -78,7 +84,10 @@ func checkModuleOrigin(version string, origin *moduleOrigin) error {
 		if err != nil || (origin.Hash != "" && !strings.HasPrefix(origin.Hash, rev)) {
 			return fmt.Errorf("Origin hash differs from the selected pseudo-version")
 		}
-	} else if strings.HasPrefix(origin.Ref, "refs/tags/") && path.Base(origin.Ref) != strings.TrimSuffix(version, "+incompatible") {
+	} else if tag := path.Base(origin.Ref); strings.HasPrefix(origin.Ref, "refs/tags/") &&
+		semver.IsValid(tag) && tag != strings.TrimSuffix(version, "+incompatible") {
+		// A commit may carry further tags, such as a "2026.2.1" marketing
+		// version. Only another Go version contradicts the selected one.
 		return fmt.Errorf("Origin tag differs from the selected version")
 	}
 	return nil
@@ -158,7 +167,11 @@ func verifyModuleSource(ctx context.Context, work string, mod module.Version, da
 	if err := json.Unmarshal(infoBytes, &info); err != nil || info.Version != mod.Version {
 		return fail(fmt.Errorf("version in .info differs from the request"))
 	}
+	repository := ""
 	for _, origin := range []*moduleOrigin{result.Origin, info.Origin} {
+		if origin != nil && origin.URL != "" {
+			repository = origin.URL
+		}
 		if err := checkModuleOrigin(mod.Version, origin); err != nil {
 			return fail(err)
 		}
@@ -174,10 +187,12 @@ func verifyModuleSource(ctx context.Context, work string, mod module.Version, da
 	if parsed.Module == nil || parsed.Module.Mod.Path != mod.Path {
 		return fail(fmt.Errorf("module directive differs from the requested path"))
 	}
-	// GOPATH builds cannot reproduce replacement or exclusion semantics. Local
+	// Go applies replace and exclude directives only in the main module. Users
+	// of a library, including other RPMs, get its dependencies without them, so
+	// the capabilities of the original modules are the right ones. Local
 	// replace directives are checked once all selected modules are known.
-	if len(parsed.Exclude) != 0 {
-		return fail(fmt.Errorf("exclude directives require manual source and dependency review"))
+	for _, e := range parsed.Exclude {
+		log.Printf("WARNING: %s: ignoring exclude %s; go.mod exclusions do not apply to users of a library", mod.Path, e.Mod)
 	}
 	required := make(map[string]string, len(parsed.Require))
 	for _, r := range parsed.Require {
@@ -191,7 +206,8 @@ func verifyModuleSource(ctx context.Context, work string, mod module.Version, da
 			continue
 		}
 		if r.New.Version != "" || !modfile.IsDirectoryPath(r.New.Path) || filepath.IsAbs(r.New.Path) {
-			return fail(fmt.Errorf("replace %s => %s requires manual source and dependency review", r.Old.Path, r.New.Path))
+			log.Printf("WARNING: %s: ignoring replace %s => %s; go.mod replacements do not apply to users of a library, verify with %%check", mod.Path, r.Old.Path, r.New)
+			continue
 		}
 		replaces = append(replaces, localReplace{Old: r.Old.Path, Dir: r.New.Path})
 	}
@@ -206,10 +222,15 @@ func verifyModuleSource(ctx context.Context, work string, mod module.Version, da
 		return fail(err)
 	}
 	installedMod, err := os.ReadFile(filepath.Join(dir, "go.mod"))
-	if err != nil {
-		return fail(fmt.Errorf("the source ZIP must contain its own go.mod: %w", err))
-	}
-	if !bytes.Equal(installedMod, modBytes) {
+	if errors.Is(err, fs.ErrNotExist) {
+		// For a source tree without go.mod, Go synthesizes one that contains
+		// only the module directive.
+		if string(modBytes) != "module "+modfile.AutoQuote(mod.Path)+"\n" {
+			return fail(fmt.Errorf("the source ZIP has no go.mod, but its module metadata is not the one Go synthesizes"))
+		}
+	} else if err != nil {
+		return fail(err)
+	} else if !bytes.Equal(installedMod, modBytes) {
 		return fail(fmt.Errorf("go.mod in the ZIP differs from the verified module metadata"))
 	}
 	rpmVersion, err := rpmModuleVersion(mod.Version, date)
@@ -250,7 +271,7 @@ func verifyModuleSource(ctx context.Context, work string, mod module.Version, da
 	return moduleSource{
 		Module: mod, RPMVersion: rpmVersion,
 		FileName: fileName, SourceURL: sourceURL,
-		SHA256: hash, Zip: result.Zip, Dir: dir, GoVersion: goVersion, Requires: requires, Replaces: replaces,
+		SHA256: hash, Zip: result.Zip, Dir: dir, GoVersion: goVersion, Requires: requires, Replaces: replaces, Repository: repository,
 	}, nil
 }
 

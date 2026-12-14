@@ -136,6 +136,8 @@ Use `-combine` to explicitly enable the new *Independent releases* mode: **each 
 
 Each Module uses its specified version and corresponding Go Module Proxy Source; the Modules no longer share one repository snapshot.
 
+Proxy ZIPs are only needed to combine several Modules, because they provide the clean source of each one. `-combine` therefore requires at least two Modules. For a single Module, use plain `go2spec pack <module@version>`, which keeps the upstream repository archive as `Source0`, except for Modules in a repository subdirectory.
+
 ```bash
 # The following paths are examples; replace them with real Modules and versions.
 go2spec pack \
@@ -149,11 +151,12 @@ go2spec pack \
 
 | Flag | Meaning |
 |---|---|
-| `-combine <import-root>` | Common installation path and auto-Provides scan root; the root itself does not need to contain a Go package. |
+| `-combine <import-root>` | Common installation path and auto-Provides scan root; the root itself does not need to contain a Go package. A selected module that has libraries but no package at its own path gets an explicit `Provides`, because single-module specs depend on module paths. |
 | `-url <project-homepage>` | Upstream project homepage written to the spec's `URL`; required across repositories or when it cannot be inferred reliably. |
 | `-package_name <name>` | Explicit RPM package name; required in combine mode. |
 | `-package_version <version>` | Explicit RPM `Version`, without Epoch/Release, kept separate from the Module versions. |
 | `-license <expression>` | Optional license expression reviewed by the maintainer and covering **all** selected sources; actual license files are still required. |
+| `-skip_tests <import-path>` | Optional and repeatable: leave this package, or every package below a prefix ending in `/...`, out of `%check`. Dependencies that only its tests, commands or examples need are not added to `BuildRequires`. Runtime `Requires` of delivered libraries are never dropped. |
 
 Before deciding which `module@version` inputs to use, maintainers can analyze a project pinned to a specific version:
 
@@ -179,9 +182,9 @@ The spec is published only after every input Source is verified. Existing output
 
 ### Initial support boundaries
 
-- Each selected Module ZIP must contain a real `go.mod`, and the local Go toolchain must be sufficiently new. The tool does not download a toolchain or fabricate a `go.mod` for older Modules.
-- `replace` directives are accepted only when they point at the replaced module's own directory in the same project (`..`, `../sibling`), whether or not that module is selected, or at a directory that is absent from the module source (a tripwire such as `./FORBIDDEN_DEPENDENCY`) and no selected package imports the replaced module. As in Go, a replacement of one version (`old v1.2.3 => ...`) does not apply when the module requires another version. The GOPATH build ignores them; run `%check`, because the selected sibling version may differ from the repository snapshot upstream tested against.
-- Other `replace` directives, `exclude`, nested `go.mod` files without an explicit mapping, parent/child Source ownership conflicts, source-provided `.goipath` markers, and enabled Cgo files whose native dependencies cannot be safely inferred are rejected; these cases require manual packaging.
+- The local Go toolchain must be sufficiently new; the tool does not download one. A Module ZIP without `go.mod` is accepted only when the proxy serves exactly the one-line `go.mod` that Go synthesizes for such a source tree.
+- `replace` and `exclude` directives are ignored, as Go itself does for every module other than the main one: the combined RPM ships library source, and its users resolve the original modules. A warning is printed for `exclude`, for a `replace` with another module or version, and for a local directory that is not the replaced module itself, because upstream tests against that variant; `%check` must pass with the original module. A `replace` that points at a directory absent from the module source (a tripwire such as `./FORBIDDEN_DEPENDENCY`) is still an error when a selected package imports the replaced module. This differs from single-module `pack`, which maps remote replacements to the replacement's capability.
+- Nested `go.mod` files without an explicit mapping, parent/child Source ownership conflicts, source-provided `.goipath` markers, and enabled Cgo files that name a library through `pkg-config` or linker flags are rejected; Cgo files without one only need the C toolchain and are accepted; these cases require manual packaging.
 - Only conservative ordinary-file ZIPs are accepted. Symlinks, special permissions, path traversal, mismatched local/central headers, and extra fields that could make Go and system `unzip` interpret paths or file types differently are rejected.
 - The target build environment requires `go-rpm-macros >= 0.3`, Go, coreutils and unzip. Spec generation or a local layout test is not acceptance.
 
@@ -209,6 +212,6 @@ The fixture test creates the spec, fixed source ZIPs, expected Provides and expe
 
 ### Licenses, dependencies and build review
 
-Without `-license`, metadata is retrieved for each **pinned Module version**, and the contents of every detected license file are checked (with CRLF normalization only). Missing or inconsistent files are errors. Use `-license` only after manually reviewing the licenses for all source code. `LICENSE`, `LICENCE`, `COPYING`, `NOTICE`, and filename variants with dots, hyphens or underscores are recognized; each Module's licenses are placed in a separate subdirectory to prevent multiple `LICENSE` files from overwriting one another.
+Without `-license`, metadata is retrieved for each **pinned Module version**, and the contents of every detected license file are checked (with CRLF normalization only). Missing or inconsistent files are errors. Use `-license` only after manually reviewing the licenses for all source code. `LICENSE`, `LICENCE`, `COPYING`, `NOTICE`, and filename variants with dots, hyphens or underscores are recognized; each Module's licenses are placed in a separate subdirectory to prevent multiple `LICENSE` files from overwriting one another. A nested Module without a license file is accepted when its closest selected parent Module with a license comes from the same repository according to the proxy metadata; it is then covered by that license.
 
 Dependency analysis scans Linux `amd64` and `riscv64` imports separately, using the local Go command's release/tool build tags and baseline CPU features, while clearing custom `GOFLAGS` and `GOEXPERIMENT`. For a noarch combined package, the library-package, BuildRequires and Requires sets for both architectures must match; any architecture difference fails explicitly. Dependencies used only by tests, commands or examples go into BuildRequires; if a delivered library also needs them, they go into Requires.

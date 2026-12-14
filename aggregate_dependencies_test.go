@@ -2,6 +2,9 @@ package main
 
 import (
 	"context"
+	"go/build"
+	"os"
+	"os/exec"
 	"path/filepath"
 	"reflect"
 	"slices"
@@ -67,7 +70,7 @@ func TestAggregateDependencyDiscoveryRejectsIncompleteInput(t *testing.T) {
 				files["a.go"] += "import _ \"example.test/sdk/a/child\"\n"
 				files["child/child_test.go"] = "package child\n"
 			case "cgo":
-				files["a.go"] += "import \"C\"\n"
+				files["a.go"] += "// #cgo pkg-config: native\nimport \"C\"\n"
 			case "mixed-packages":
 				files["b.go"] = "package different\n"
 			case "relative-import":
@@ -90,6 +93,112 @@ func TestAggregateDependencyDiscoveryRejectsIncompleteInput(t *testing.T) {
 				t.Fatal("incomplete dependency discovery succeeded")
 			}
 		})
+	}
+}
+
+func TestAggregateSkipTests(t *testing.T) {
+	work := t.TempDir()
+	dir := filepath.Join(work, "source")
+	for name, body := range map[string]string{
+		"lib/lib.go":       "package lib\nimport _ \"example.other/runtime\"\n",
+		"lib/lib_test.go":  "package lib\nimport _ \"example.other/test\"\n",
+		"cmd/tool/main.go": "package main\nimport _ \"example.other/command\"\nfunc main(){}\n",
+		"cmder/cmder.go":   "package cmder\n",
+	} {
+		aggregateWriteFile(t, filepath.Join(dir, name), []byte(body))
+	}
+	plan := aggregatePlan{
+		Request:   aggregateRequest{Root: "example.test/sdk", SkipTests: []string{"example.test/sdk/lib", "example.test/sdk/cmd/..."}},
+		GoVersion: "1.18", Sources: []moduleSource{{Module: module.Version{Path: "example.test/sdk"}, Dir: dir}},
+	}
+	if err := aggregateDependencies(context.Background(), work, &plan); err != nil {
+		t.Fatal(err)
+	}
+	want := []string{"example.other/runtime"}
+	if !reflect.DeepEqual(plan.BuildDeps, want) || !reflect.DeepEqual(plan.RunDeps, want) {
+		t.Fatalf("build=%q runtime=%q; want both %q", plan.BuildDeps, plan.RunDeps, want)
+	}
+	if !reflect.DeepEqual(plan.PackagelessRoots, []string{"example.test/sdk"}) {
+		t.Fatalf("packageless roots = %q", plan.PackagelessRoots)
+	}
+	spec, err := renderAggregateSpec(plan)
+	if err == nil {
+		t.Fatalf("rendered a spec without Source: %s", spec)
+	}
+	plan.Sources[0].RPMVersion, plan.Sources[0].FileName = "1.2.3", "module-0-v1.2.3.zip"
+	plan.Sources[0].Module.Version = "v1.2.3"
+	plan.Sources[0].SHA256 = strings.Repeat("0", 64)
+	plan.Sources[0].SourceURL = "https://proxy.example.test/v1.2.3.zip#/module-0-v1.2.3.zip"
+	if spec, err = renderAggregateSpec(plan); err != nil {
+		t.Fatal(err)
+	}
+	for _, line := range []string{
+		"Provides:       go(example.test/sdk) = 1.2.3\n",
+		`grep -v -x -E 'example\.test/sdk/lib|example\.test/sdk/cmd(/.*)?' || test $? -eq 1)` + "\n",
+	} {
+		if !strings.Contains(string(spec), line) {
+			t.Errorf("missing %q in:\n%s", line, spec)
+		}
+	}
+
+	// Run the generated commands with a fake go that lists two packages.
+	_, check, _ := strings.Cut(string(spec), "packages=$(")
+	check, _, _ = strings.Cut("packages=$("+check, "\n%files")
+	check = strings.NewReplacer("%{__go}", "fakego", "%{go_test_flags_default}", "-v",
+		"%{go_import_path}", "example.test/sdk").Replace(check)
+	for _, tc := range []struct{ list, want string }{
+		{`printf '%s\n' example.test/sdk/lib example.test/sdk/cmder`, "test -v example.test/sdk/cmder\n"},
+		{`printf '%s\n' example.test/sdk/lib example.test/sdk/cmd/tool`, ""},
+		{"return 3", "failed"},
+	} {
+		script := "fakego() { if [ \"$1\" = list ]; then " + tc.list + "; else echo \"$@\"; fi; }\n" + check
+		out, err := exec.Command("sh", "-e", "-c", script).CombinedOutput()
+		if tc.want == "failed" {
+			if err == nil {
+				t.Errorf("go list failure was ignored: %s", out)
+			}
+		} else if err != nil || string(out) != tc.want {
+			t.Errorf("list %q: output %q, error %v; want %q", tc.list, out, err, tc.want)
+		}
+	}
+
+	// Run them with the real go. Dependencies used only by skipped packages are
+	// not installed, but a tested package must still fail without its own.
+	gopath := t.TempDir()
+	tested := filepath.Join(gopath, "src/example.test/sdk/cmder/cmder.go")
+	aggregateWriteFile(t, filepath.Join(gopath, "src/example.test/sdk/cmd/tool/main.go"),
+		[]byte("package main\nimport _ \"example.other/command\"\nfunc main(){}\n"))
+	for _, tc := range []struct {
+		body string
+		ok   bool
+	}{
+		{"package cmder\n", true},
+		{"package cmder\nimport _ \"example.other/missing\"\n", false},
+	} {
+		aggregateWriteFile(t, tested, []byte(tc.body))
+		cmd := exec.Command("sh", "-e", "-c", "fakego() { go \"$@\"; }\n"+check)
+		cmd.Dir = gopath
+		cmd.Env = append(os.Environ(), "GOPATH="+gopath, "GO111MODULE=off", "GOFLAGS=", "GOWORK=off", "GOPROXY=off")
+		if out, err := cmd.CombinedOutput(); (err == nil) != tc.ok {
+			t.Errorf("tested package %q: error %v, output:\n%s", tc.body, err, out)
+		}
+	}
+}
+
+func TestNeedsNativeLibrary(t *testing.T) {
+	for _, tc := range []struct {
+		pkg  build.Package
+		want bool
+	}{
+		{build.Package{CgoFiles: []string{"c.go"}}, false},
+		{build.Package{CgoLDFLAGS: []string{"-lm", "-ldl", "-Wl,--as-needed"}}, false},
+		{build.Package{CgoLDFLAGS: []string{"-lm", "-lsqlite3"}}, true},
+		{build.Package{CgoLDFLAGS: []string{"${SRCDIR}/lib/libfoo.a"}}, true},
+		{build.Package{CgoPkgConfig: []string{"libgvc"}}, true},
+	} {
+		if got := needsNativeLibrary(&tc.pkg); got != tc.want {
+			t.Errorf("needsNativeLibrary(%v %v) = %v", tc.pkg.CgoLDFLAGS, tc.pkg.CgoPkgConfig, got)
+		}
 	}
 }
 

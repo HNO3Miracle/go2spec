@@ -122,6 +122,8 @@ go2spec pack github.com/sipeed/picoclaw
 
 每个 module 都使用自己指定的版本及对应的 Go Module Proxy Source，不再共用一个仓库 snapshot。
 
+只有合并多个 module 时才需要 proxy ZIP：它能分别给出每个 module 的干净源码。因此 `-combine` 至少需要两个 module；只打包一个 module 时，使用普通的 `go2spec pack <module@version>`，`Source0` 保持为上游仓库的源码归档（module 位于仓库子目录时除外）。
+
 ```bash
 # 以下是示意路径，使用时替换为真实 module 和版本。
 go2spec pack \
@@ -135,11 +137,12 @@ go2spec pack \
 
 | 选项 | 含义 |
 |---|---|
-| `-combine <import-root>` | 共同的安装路径和 auto-Provides 扫描根；根路径本身可以没有 Go package。 |
+| `-combine <import-root>` | 共同的安装路径和 auto-Provides 扫描根；根路径本身可以没有 Go package。所选 module 有库但自身路径没有 package 时，会显式写出该 module 的 `Provides`，因为普通 spec 按 module 路径声明依赖。 |
 | `-url <project-homepage>` | 上游项目主页，写入 spec 的 `URL`；跨仓库或无法自动判断时必填。 |
 | `-package_name <name>` | 显式 RPM 包名，合并模式必填。 |
 | `-package_version <version>` | 显式 RPM `Version`，不含 Epoch/Release，与各 module 的版本分开。 |
 | `-license <expression>` | 可选：人工审查后填写、覆盖**所有**选定源码的许可证表达式；仍要求有实际许可证文件。 |
+| `-skip_tests <import-path>` | 可选，可重复：`%check` 跳过该 package，或以 `/...` 结尾的前缀下的所有 package。只有其测试、命令或 example 需要的依赖不再写入 `BuildRequires`；已交付库的运行时 `Requires` 不会被去掉。 |
 
 在决定 `module@version` 输入前，维护者可以先分析一个明确固定版本的项目：
 
@@ -165,9 +168,9 @@ Spec 中的 canonical Go Module 版本与 RPM 版本映射分开记录。正式�
 
 ### 首版支持边界
 
-- 所选 Module ZIP 必须包含真实 `go.mod`，本地 Go 工具链版本必须足够；工具不会自动下载工具链，也不会为旧版 Module 伪造 `go.mod`。
-- `replace` 仅在两种情况下接受：指向同一项目内被替换模块自身的目录（如 `..`、`../sibling`），无论该模块是否一并选择；或指向模块源码中不存在的目录（如 `./FORBIDDEN_DEPENDENCY` 这类占位），且所选 package 均未导入被替换模块。与 Go 一致，限定版本的指令（`old v1.2.3 => ...`）在模块要求其他版本时不生效。GOPATH 构建会忽略这些指令；所选兄弟模块的版本可能与上游测试时的仓库快照不同，必须运行 `%check`。
-- 拒绝其他 `replace`、`exclude`、没有明确映射的 nested `go.mod`、父子 Source 归属冲突、源码自带 `.goipath` marker，以及无法安全推断原生依赖的启用状态 Cgo 文件。此类情况需人工打包。
+- 本地 Go 工具链版本必须足够，工具不会自动下载。Module ZIP 中没有 `go.mod` 时，仅当 proxy 提供的正是 Go 为这类源码合成的单行 `go.mod` 才接受。
+- 忽略 `replace` 和 `exclude`，与 Go 对非主 module 的处理一致：合并包交付的是库源码，使用者解析到的是原 module。遇到 `exclude`、替换为其他 module 或版本、以及指向的本地目录不是被替换 module 自身时会打印警告，因为上游是用那个变体测试的；必须确认 `%check` 用原 module 能通过。`replace` 指向模块源码中不存在的目录（如 `./FORBIDDEN_DEPENDENCY` 这类占位），而所选 package 又导入了被替换 module 时，仍然报错。这与普通 `pack` 不同，后者会把远程 replace 映射为替换目标的 capability。
+- 拒绝没有明确映射的 nested `go.mod`、父子 Source 归属冲突、源码自带 `.goipath` marker，以及通过 `pkg-config` 或链接参数引用外部库的启用状态 Cgo 文件（不引用外部库的 Cgo 只需要 C 工具链，可以接受）。此类情况需人工打包。
 - 只接受保守的普通文件 ZIP 格式；符号链接、特殊权限、越界路径、local/central header 不一致，以及可能让 Go 与系统 `unzip` 对路径/类型产生不同解释的 extra field 都会被拒绝。
 - 目标构建环境需要 `go-rpm-macros >= 0.3`、Go、coreutils 和 unzip。生成 spec 或通过本地布局测试不等于验收通过。
 
@@ -195,7 +198,7 @@ fixture 测试会在 `fixture_dir` 生成 spec、固定源码 ZIP、预期 Provi
 
 ### 许可证、依赖与构建审查
 
-不传 `-license` 时，按每个**固定 module 版本**获取元数据，并逐一核对识别到的许可证文件内容（仅规范 CRLF）。缺失或不一致直接报错。只有人工审查全部源码的许可后才能使用 `-license`。识别 `LICENSE`、`LICENCE`、`COPYING`、`NOTICE` 及加点、连字符、下划线的文件名变体；各 module 的许可证放进独立子目录，避免多个 `LICENSE` 相互覆盖。
+不传 `-license` 时，按每个**固定 module 版本**获取元数据，并逐一核对识别到的许可证文件内容（仅规范 CRLF）。缺失或不一致直接报错。只有人工审查全部源码的许可后才能使用 `-license`。识别 `LICENSE`、`LICENCE`、`COPYING`、`NOTICE` 及加点、连字符、下划线的文件名变体；各 module 的许可证放进独立子目录，避免多个 `LICENSE` 相互覆盖。没有许可证文件的 nested module，如果最近的、带许可证的已选父 module 按 proxy 元数据属于同一仓库，则按该许可证处理。
 
 依赖分析分别扫描 Linux `amd64`、`riscv64` 的 imports，使用本地 Go 命令的 release/toolbuild tags 和基线 CPU 特性，清空自定义 `GOFLAGS`、`GOEXPERIMENT`。生成 noarch 合并包时，两架构的 library package、BuildRequires 和 Requires 集合必须一致；架构差异会明确失败。仅测试、命令、example 使用的依赖只进入 BuildRequires；若交付的库也需要它，则进入 Requires。
 

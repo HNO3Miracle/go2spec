@@ -242,8 +242,15 @@ func TestAggregateExistingOutputKinds(t *testing.T) {
 func TestAggregateCommonRootIsNotAModule(t *testing.T) {
 	// /v1 is not a valid module major suffix, but is a valid common import
 	// prefix for modules nested underneath it.
-	if _, err := parseAggregateRequest("example.test/sdk/v1", "go-sdk", "1.0", "MIT", []string{"example.test/sdk/v1/a@v1.2.3"}); err != nil {
+	if _, err := parseAggregateRequest("example.test/sdk/v1", "go-sdk", "1.0", "MIT", []string{"example.test/sdk/v1/a@v1.2.3", "example.test/sdk/v1/b@v1.2.3"}); err != nil {
 		t.Fatalf("common prefix incorrectly validated as a module: %v", err)
+	}
+}
+
+func TestAggregateRejectsSingleModule(t *testing.T) {
+	_, err := parseAggregateRequest("example.test/sdk", "go-sdk", "1.0", "MIT", []string{"example.test/sdk/a@v1.2.3"})
+	if err == nil || !strings.Contains(err.Error(), "go2spec pack example.test/sdk/a@v1.2.3") {
+		t.Fatalf("single module not sent to plain pack: %v", err)
 	}
 }
 
@@ -263,6 +270,10 @@ func TestAggregateRequest(t *testing.T) {
 		{"example.test/sdk/a%{lua:bad}@v1.2.3"},
 	}
 	for _, args := range cases {
+		if len(args) == 1 {
+			// Do not let the two-module minimum hide the reason under test.
+			args = append(args, "example.test/sdk/valid@v1.0.0")
+		}
 		if _, err := parseAggregateRequest("example.test/sdk", "go-sdk", "1.0", "MIT", args); err == nil {
 			t.Errorf("accepted invalid arguments %q", args)
 		}
@@ -275,7 +286,7 @@ func TestAggregateRequest(t *testing.T) {
 		{"example.test/sdk", "go-sdk", "1", "%{lua:bad}"},
 		{"example.test/sdk", "go-sdk", "1", "MIT\nBuildRequires: evil"},
 	} {
-		if _, err := parseAggregateRequest(values[0], values[1], values[2], values[3], []string{"example.test/sdk/a@v1.2.3"}); err == nil {
+		if _, err := parseAggregateRequest(values[0], values[1], values[2], values[3], []string{"example.test/sdk/a@v1.2.3", "example.test/sdk/b@v1.2.3"}); err == nil {
 			t.Errorf("accepted unsafe fields %q", values)
 		}
 	}
@@ -505,6 +516,29 @@ func TestAggregateLayoutRejectsShadowing(t *testing.T) {
 	aggregateWriteFile(t, filepath.Join(a.Dir, "other", "go.mod"), []byte("module example.test/sdk/a/other\n"))
 	if err := validateAggregateLayout(plan); err == nil {
 		t.Fatal("accepted unmapped nested module")
+	}
+}
+
+func TestAggregateImportedTestdataPackages(t *testing.T) {
+	dir := t.TempDir()
+	for name, body := range map[string]string{
+		"root.go":                "package root\n",
+		"root_test.go":           "package root\nimport _ \"example.test/sdk/testdata\"\n",
+		"testdata/keys.go":       "package testdata\nimport _ \"example.other/keys\"\n",
+		"testdata/unused/bad.go": "not Go",
+	} {
+		aggregateWriteFile(t, filepath.Join(dir, name), []byte(body))
+	}
+	plan := aggregatePlan{Request: aggregateRequest{Root: "example.test/sdk"}, Sources: []moduleSource{{Module: module.Version{Path: "example.test/sdk"}, Dir: dir}}}
+	bc := build.Default
+	bc.GOOS, bc.GOARCH = "linux", "amd64"
+	packages, err := aggregatePackages(plan, bc)
+	if err != nil {
+		t.Fatal(err)
+	}
+	pkg, ok := packages["example.test/sdk/testdata"]
+	if len(packages) != 2 || !ok || pkg.Library || !pkg.Importable || !reflect.DeepEqual(pkg.Imports, []string{"example.other/keys"}) {
+		t.Fatalf("wrong package selection: %+v", packages)
 	}
 }
 
