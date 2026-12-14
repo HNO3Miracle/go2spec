@@ -3,7 +3,6 @@ package main
 import (
 	"context"
 	"path/filepath"
-	"strings"
 	"testing"
 
 	"golang.org/x/mod/module"
@@ -54,8 +53,9 @@ func TestCheckLocalReplaces(t *testing.T) {
 		{"example.test/other", "./fork"},
 		{"example.test/other", "."},
 	} {
-		if _, err := checkLocalReplaces(plan(r)); err == nil || !strings.Contains(err.Error(), "not a sibling") {
-			t.Errorf("replace %v accepted: %v", r, err)
+		// Only reported: the module is still taken from its own package.
+		if forbidden, err := checkLocalReplaces(plan(r)); err != nil || len(forbidden) != 0 {
+			t.Errorf("replace %v: forbidden = %v, err = %v", r, forbidden, err)
 		}
 	}
 }
@@ -92,6 +92,9 @@ func TestVerifyModuleSourceVersionedReplace(t *testing.T) {
 		{"require example.test/old v1.2.4\nreplace example.test/old v1.2.3 => example.test/fork v1.0.0\n", 0},
 		{"require example.test/old v1.2.3\nreplace example.test/old v1.2.3 => ./FORBIDDEN_DEPENDENCY\n", 1},
 		{"replace example.test/old v1.2.3 => ./FORBIDDEN_DEPENDENCY\n", 1},
+		// Directives of a library do not apply to its users.
+		{"replace example.test/old => example.test/fork v1.0.0\n", 0},
+		{"exclude example.test/old v1.0.0\n", 0},
 	} {
 		work, mod, result, files := moduleSourceFixture(t)
 		files["go.mod"] += tc.directives

@@ -137,7 +137,7 @@ func TestVerifyModuleSourceRejectsPublicProxyByteMismatch(t *testing.T) {
 }
 
 func TestVerifyModuleSourceRejectsInconsistentArtifacts(t *testing.T) {
-	for _, kind := range []string{"info-version", "module-path", "zip-version", "zip-go-mod", "missing-go-mod", "replace", "exclude", "traversal", "marker", "bad-zip", "truncated-zip"} {
+	for _, kind := range []string{"info-version", "module-path", "zip-version", "zip-go-mod", "missing-go-mod", "traversal", "marker", "bad-zip", "truncated-zip"} {
 		t.Run(kind, func(t *testing.T) {
 			work, mod, result, files := moduleSourceFixture(t)
 			switch kind {
@@ -152,13 +152,6 @@ func TestVerifyModuleSourceRejectsInconsistentArtifacts(t *testing.T) {
 				files["go.mod"] += "// ZIP-only change\n"
 			case "missing-go-mod":
 				delete(files, "go.mod")
-			case "replace", "exclude":
-				if kind == "replace" {
-					files["go.mod"] += "replace example.test/other => example.test/fork v1.0.0\n"
-				} else {
-					files["go.mod"] += "exclude example.test/other v1.0.0\n"
-				}
-				aggregateWriteFile(t, result.GoMod, []byte(files["go.mod"]))
 			case "traversal":
 				files["../escaped.go"] = "package escaped\n"
 			case "marker":
@@ -176,6 +169,19 @@ func TestVerifyModuleSourceRejectsInconsistentArtifacts(t *testing.T) {
 				t.Fatal("accepted inconsistent or unsafe source")
 			}
 		})
+	}
+}
+
+func TestVerifyModuleSourceSynthesizedGoMod(t *testing.T) {
+	work, mod, result, files := moduleSourceFixture(t)
+	delete(files, "go.mod")
+	aggregateWriteFile(t, result.GoMod, []byte("module "+mod.Path+"\n"))
+	aggregateWriteFile(t, result.Zip, aggregateZIP(t, mod, files))
+	fetchPublicModuleZip = func(context.Context, string, module.Version, string, int) (string, error) {
+		return result.Zip, nil
+	}
+	if _, err := verifyModuleSource(context.Background(), work, mod, "20261019", 0, result); err != nil {
+		t.Fatal(err)
 	}
 }
 

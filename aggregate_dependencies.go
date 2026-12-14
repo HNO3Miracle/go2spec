@@ -83,11 +83,14 @@ func aggregateDependencies(ctx context.Context, work string, plan *aggregatePlan
 				imports []string
 				runtime bool
 			}{{pkg.Imports, runtimePackages[pkg.Path]}, {pkg.Tests, false}} {
+				if !group.runtime && plan.Request.skipsTests(pkg.Path) {
+					continue
+				}
 				for _, dep := range group.imports {
 					if !aggregateImportVisible(pkg.Path, dep) {
 						return fmt.Errorf("%s: import %s violates Go internal visibility", pkg.Path, dep)
 					}
-					if std[dep] {
+					if std[dep] || dep == "C" {
 						continue
 					}
 					if internal, ok := packages[dep]; ok {
@@ -125,6 +128,12 @@ func aggregateDependencies(ctx context.Context, work string, plan *aggregatePlan
 			buildDeps, runDeps = archBuildDeps, archRunDeps
 		} else if !slices.Equal(baselineBuild, archBuild) || !slices.Equal(baselineRun, archRun) || !slices.Equal(baselineLibraries, archLibraries) {
 			return fmt.Errorf("linux architecture dependency or library package sets differ; a noarch combined RPM cannot represent this safely")
+		}
+	}
+	for _, source := range plan.Sources {
+		root := source.Module.Path
+		if !slices.Contains(baselineLibraries, root) && slices.ContainsFunc(baselineLibraries, func(p string) bool { return importWithin(p, root) }) {
+			plan.PackagelessRoots = append(plan.PackagelessRoots, root)
 		}
 	}
 	plan.BuildDeps = sortedDependencySet(buildDeps)
@@ -209,6 +218,66 @@ func safeImportCapability(p string) bool {
 		path.Clean(p) == p && !build.IsLocalImport(p) && strings.Contains(strings.Split(p, "/")[0], ".")
 }
 
+// needsNativeLibrary reports whether the enabled Cgo files of pkg name a
+// library outside the module. Without one, they only need the C toolchain.
+func needsNativeLibrary(pkg *build.Package) bool {
+	return len(pkg.CgoPkgConfig) != 0 || slices.ContainsFunc(pkg.CgoLDFLAGS, func(flag string) bool {
+		switch flag {
+		case "-lc", "-lm", "-ldl", "-lpthread", "-lrt", "-lresolv":
+			return false // glibc
+		}
+		// Anything that is not a known linker option may name a library file.
+		return !strings.HasPrefix(flag, "-Wl,") && flag != "-pthread"
+	})
+}
+
+func isImportable(pkg *build.Package) bool {
+	return pkg.Name != "main" && len(pkg.GoFiles)+len(pkg.CgoFiles)+len(pkg.SFiles) > 0
+}
+
+// skippedByPatterns reports whether Go's "..." patterns skip a directory. Its
+// packages can still be imported explicitly.
+func skippedByPatterns(name string) bool {
+	return name == "vendor" || name == "testdata" || strings.HasPrefix(name, ".") || strings.HasPrefix(name, "_")
+}
+
+// addImportedSkippedPackages adds packages below testdata and similar
+// directories that other selected packages import. They are shipped with the
+// source, and their own imports are dependencies as well.
+func addImportedSkippedPackages(plan aggregatePlan, bc build.Context, packages map[string]aggregatePackage) {
+	var queue []string
+	enqueue := func(pkg aggregatePackage) {
+		queue = append(append(queue, pkg.Imports...), pkg.Tests...)
+	}
+	for _, pkg := range packages {
+		enqueue(pkg)
+	}
+	for len(queue) != 0 {
+		dep := queue[0]
+		queue = queue[1:]
+		if _, known := packages[dep]; known {
+			continue
+		}
+		var owner moduleSource
+		for _, source := range plan.Sources {
+			if importWithin(dep, source.Module.Path) && len(source.Module.Path) > len(owner.Module.Path) {
+				owner = source
+			}
+		}
+		rel := strings.TrimPrefix(dep, owner.Module.Path+"/")
+		if owner.Module.Path == "" || !slices.ContainsFunc(strings.Split(rel, "/"), skippedByPatterns) {
+			continue
+		}
+		pkg, err := bc.ImportDir(filepath.Join(owner.Dir, filepath.FromSlash(rel)), 0)
+		if err != nil || needsNativeLibrary(pkg) {
+			// Reported as a missing internal import by the caller.
+			continue
+		}
+		packages[dep] = aggregatePackage{Path: dep, Importable: isImportable(pkg), Imports: pkg.Imports}
+		enqueue(packages[dep])
+	}
+}
+
 func aggregatePackages(plan aggregatePlan, bc build.Context) (map[string]aggregatePackage, error) {
 	packages := make(map[string]aggregatePackage)
 	for _, source := range plan.Sources {
@@ -219,8 +288,7 @@ func aggregatePackages(plan aggregatePlan, bc build.Context) (map[string]aggrega
 			if !entry.IsDir() {
 				return nil
 			}
-			if dir != source.Dir && (entry.Name() == "vendor" || entry.Name() == "testdata" ||
-				strings.HasPrefix(entry.Name(), ".") || strings.HasPrefix(entry.Name(), "_")) {
+			if dir != source.Dir && skippedByPatterns(entry.Name()) {
 				return filepath.SkipDir
 			}
 			rel, err := filepath.Rel(source.Dir, dir)
@@ -239,7 +307,7 @@ func aggregatePackages(plan aggregatePlan, bc build.Context) (map[string]aggrega
 				}
 				return fmt.Errorf("%s (%s): incomplete dependency discovery: %w", pkgPath, bc.GOARCH, err)
 			}
-			if len(pkg.CgoFiles) != 0 {
+			if needsNativeLibrary(pkg) {
 				return fmt.Errorf("%s (%s): Cgo native build dependencies require manual packaging; combine does not infer them", pkgPath, bc.GOARCH)
 			}
 			if pkg.ImportComment != "" && pkg.ImportComment != pkgPath {
@@ -249,7 +317,7 @@ func aggregatePackages(plan aggregatePlan, bc build.Context) (map[string]aggrega
 				return fmt.Errorf("duplicate installed package %s", pkgPath)
 			}
 			relative := strings.TrimPrefix(pkgPath, plan.Request.Root)
-			importable := pkg.Name != "main" && len(pkg.GoFiles)+len(pkg.SFiles) > 0
+			importable := isImportable(pkg)
 			library := importable
 			for _, component := range strings.Split(relative, "/") {
 				if component == "example" || component == "examples" {
@@ -269,5 +337,6 @@ func aggregatePackages(plan aggregatePlan, bc build.Context) (map[string]aggrega
 	if len(packages) == 0 {
 		return nil, fmt.Errorf("selected sources contain no packages for linux/%s", bc.GOARCH)
 	}
+	addImportedSkippedPackages(plan, bc, packages)
 	return packages, nil
 }

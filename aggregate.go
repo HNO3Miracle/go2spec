@@ -29,6 +29,18 @@ type aggregateRequest struct {
 	License string
 	URL     string
 	Modules []module.Version
+	// SkipTests lists import paths, or prefixes ending in "/...", that %check
+	// leaves out.
+	SkipTests []string
+}
+
+func (r aggregateRequest) skipsTests(importPath string) bool {
+	return slices.ContainsFunc(r.SkipTests, func(pattern string) bool {
+		if prefix, ok := strings.CutSuffix(pattern, "/..."); ok {
+			return importWithin(importPath, prefix)
+		}
+		return importPath == pattern
+	})
 }
 
 type aggregatePlan struct {
@@ -38,6 +50,9 @@ type aggregatePlan struct {
 	GoVersion string
 	BuildDeps []string
 	RunDeps   []string
+	// PackagelessRoots are selected module paths without a library package of
+	// their own, for which go-rpm-macros generates no capability.
+	PackagelessRoots []string
 }
 
 var (
@@ -67,6 +82,11 @@ func parseAggregateRequest(root, name, rpmVersion, license string, args []string
 	}
 	if len(args) == 0 {
 		return req, fmt.Errorf("-combine requires explicit module@version arguments")
+	}
+	if len(args) == 1 {
+		// Module proxy ZIPs separate the modules of one repository. A single
+		// module does not need that and keeps its ordinary upstream source.
+		return req, fmt.Errorf("-combine requires at least two modules; package a single module with: go2spec pack %s", args[0])
 	}
 	seen := make(map[string]bool)
 	for _, arg := range args {
@@ -171,13 +191,30 @@ func sourceLicenseFiles(dir string) ([]string, error) {
 	return files, err
 }
 
+var errNoLicenseFile = errors.New("source has no recognized license file; additional source material requires manual packaging")
+
+// repositoryLicense returns the license of the closest selected parent module
+// from the same repository. Go copies only a root file named exactly LICENSE
+// into the ZIP of a nested module, so others may arrive without any.
+func repositoryLicense(source moduleSource, sources []moduleSource, licenses map[string]string) (string, bool) {
+	parent := ""
+	for _, other := range sources {
+		p := other.Module.Path
+		if licenses[p] != "" && source.Repository != "" && other.Repository == source.Repository &&
+			p != source.Module.Path && importWithin(source.Module.Path, p) && len(p) > len(parent) {
+			parent = p
+		}
+	}
+	return licenses[parent], parent != ""
+}
+
 func moduleLicense(ctx context.Context, source *moduleSource, explicit string) (string, error) {
 	files, err := sourceLicenseFiles(source.Dir)
 	if err != nil {
 		return "", err
 	}
 	if len(files) == 0 {
-		return "", fmt.Errorf("%s: source has no recognized license file; additional source material requires manual packaging", source.Module.Path)
+		return "", fmt.Errorf("%s: %w", source.Module.Path, errNoLicenseFile)
 	}
 	source.LicenseFiles = files
 	if explicit != "" {
@@ -407,6 +444,8 @@ func buildAggregatePlan(ctx context.Context, req aggregateRequest, work string) 
 	}
 	date := packagingDateString()
 	licenseSet := make(map[string]bool)
+	moduleLicenses := make(map[string]string)
+	missingLicense := make(map[string]error)
 	for i, mod := range req.Modules {
 		source, err := downloadModuleSource(ctx, work, mod, date, i)
 		if err != nil {
@@ -419,11 +458,22 @@ func buildAggregatePlan(ctx context.Context, req aggregateRequest, work string) 
 			plan.GoVersion = source.GoVersion
 		}
 		license, err := moduleLicense(ctx, &source, req.License)
-		if err != nil {
+		if errors.Is(err, errNoLicenseFile) {
+			missingLicense[mod.Path] = err
+		} else if err != nil {
 			return plan, err
+		} else {
+			moduleLicenses[mod.Path] = license
+			licenseSet[license] = true
 		}
-		licenseSet[license] = true
 		plan.Sources = append(plan.Sources, source)
+	}
+	for _, source := range plan.Sources {
+		if err := missingLicense[source.Module.Path]; err != nil {
+			if _, ok := repositoryLicense(source, plan.Sources, moduleLicenses); !ok {
+				return plan, err
+			}
+		}
 	}
 	if err := selectedModuleRequirementError(plan); err != nil {
 		return plan, err

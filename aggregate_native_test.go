@@ -108,8 +108,10 @@ func TestAggregateNativeFixture(t *testing.T) {
 			t.Fatalf("fixture lost independent version mapping %q", want)
 		}
 	}
-	if strings.Contains(string(spec), "Provides:") || strings.Contains(string(spec), "BuildRequires:  go(") {
-		t.Fatal("fixture acquired handwritten Provides or unexpected external imports")
+	// The root module has no package of its own; everything else is generated.
+	if strings.Count(string(spec), "Provides:") != 1 || !strings.Contains(string(spec), "Provides:       go("+root+") = 1.2.3\n") ||
+		strings.Contains(string(spec), "BuildRequires:  go(") {
+		t.Fatal("fixture acquired other explicit Provides or unexpected external imports")
 	}
 
 	stage := t.TempDir()
@@ -135,7 +137,8 @@ func TestAggregateNativeFixture(t *testing.T) {
 	}
 
 	// These are expectations for the native verifier, not synthetic markers.
-	provides := "go(" + root + "/base) = 1.2.3\n" +
+	provides := "go(" + root + ") = 1.2.3\n" +
+		"go(" + root + "/base) = 1.2.3\n" +
 		"go(" + root + "/sub) = 0.4.0\n" +
 		"go(" + root + "/sub/leaf) = 0.4.0\n" +
 		"go(" + root + "/submarine) = 1.2.3\n"

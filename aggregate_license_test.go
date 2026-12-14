@@ -91,6 +91,28 @@ func TestAggregateExplicitLicenseStillRequiresSourceMaterial(t *testing.T) {
 	}
 }
 
+func TestRepositoryLicense(t *testing.T) {
+	src := func(p, repo string) moduleSource {
+		return moduleSource{Module: module.Version{Path: p}, Repository: repo}
+	}
+	sources := []moduleSource{src("example.test/a", "repo"), src("example.test/a/b", "repo"), src("example.test/a/b/c", "repo")}
+	licenses := map[string]string{"example.test/a": "MIT", "example.test/a/b": "Apache-2.0"}
+	for _, tc := range []struct {
+		source moduleSource
+		want   string
+	}{
+		{sources[2], "Apache-2.0"},
+		{src("example.test/a/x", "repo"), "MIT"},
+		{src("example.test/a/x", "fork"), ""},
+		{src("example.test/a/x", ""), ""},
+		{src("example.test/ab", "repo"), ""},
+	} {
+		if got, ok := repositoryLicense(tc.source, sources, licenses); got != tc.want || ok != (tc.want != "") {
+			t.Errorf("repositoryLicense(%v) = %q, %v", tc.source.Module, got, ok)
+		}
+	}
+}
+
 func TestAggregateLicenseMetadataTimeout(t *testing.T) {
 	oldTimeout := pkgsiteModuleTimeout
 	t.Cleanup(func() { pkgsiteModuleTimeout = oldTimeout })
@@ -122,6 +144,7 @@ func TestModuleOriginOptionalConsistency(t *testing.T) {
 		{"v1.2.3", nil, true},
 		{"v1.2.3", &moduleOrigin{Ref: "refs/tags/sub/v1.2.3"}, true},
 		{"v1.2.3", &moduleOrigin{Ref: "refs/tags/sub/v1.2.4"}, false},
+		{"v1.2.3", &moduleOrigin{Ref: "refs/tags/2026.2.1"}, true},
 		{"v2.0.0+incompatible", &moduleOrigin{Ref: "refs/tags/v2.0.0"}, true},
 		{"v0.0.0-20200102030405-abcdef123456", &moduleOrigin{Hash: "abcdef1234567890"}, true},
 		{"v0.0.0-20200102030405-abcdef123456", &moduleOrigin{Hash: "0123456789abcdef"}, false},

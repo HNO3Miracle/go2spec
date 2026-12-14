@@ -2,8 +2,8 @@ package main
 
 import (
 	"errors"
-	"fmt"
 	"io/fs"
+	"log"
 	"os"
 	"path"
 	"path/filepath"
@@ -18,14 +18,17 @@ type localReplace struct {
 	Dir string
 }
 
-// checkLocalReplaces decides whether the local replace directives of the
-// selected modules can be ignored by the GOPATH build. Two forms are accepted:
+// checkLocalReplaces reviews the local replace directives of the selected
+// modules, which the GOPATH build ignores just like Go does for users of a
+// library. There are three forms:
 //
 //   - the target is where the replaced module itself lives in the same
 //     repository (the usual monorepo development setup);
 //   - the target is a directory inside the module that is not part of its
 //     source, a tripwire such as "./FORBIDDEN_DEPENDENCY". No selected package
-//     may then import the replaced module.
+//     may then import the replaced module;
+//   - anything else, such as a patched copy or a checkout next to the
+//     repository, is reported because upstream tests against that copy.
 //
 // It returns the module paths covered by the second form, keyed by the path of
 // the declaring module: a replace directive only affects its own module.
@@ -50,7 +53,7 @@ func checkLocalReplaces(plan aggregatePlan) (map[string]map[string]bool, error) 
 					return nil, err
 				}
 			}
-			return nil, fmt.Errorf("%s: replace %s => %s is not a sibling module of the same repository; manual source and dependency review required", source.Module.Path, r.Old, r.Dir)
+			log.Printf("WARNING: %s: ignoring replace %s => %s, which is not the replaced module itself; go.mod replacements do not apply to users of a library, verify with %%check", source.Module.Path, r.Old, r.Dir)
 		}
 	}
 	return forbidden, nil

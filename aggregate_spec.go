@@ -7,6 +7,7 @@ import (
 	"os"
 	"path/filepath"
 	"regexp"
+	"slices"
 	"strings"
 )
 
@@ -66,6 +67,17 @@ func renderAggregateSpec(plan aggregatePlan) ([]byte, error) {
 	for _, dep := range plan.BuildDeps {
 		p("BuildRequires:  go(%s)\n", dep)
 	}
+	if len(plan.PackagelessRoots) != 0 {
+		p("\n# These module roots hold no Go package, so the macro does not generate them.\n")
+		for _, source := range plan.Sources {
+			if slices.Contains(plan.PackagelessRoots, source.Module.Path) {
+				p("Provides:       go(%s) = %s\n", source.Module.Path, source.RPMVersion)
+			}
+		}
+		if len(plan.RunDeps) != 0 {
+			p("\n")
+		}
+	}
 	for _, dep := range plan.RunDeps {
 		p("Requires:       go(%s)\n", dep)
 	}
@@ -103,7 +115,28 @@ func renderAggregateSpec(plan aggregatePlan) ([]byte, error) {
 	p("export GOPROXY=off GOSUMDB=off\n")
 	p("export GOPATH=\"$PWD/gopath:%%{gopath}\"\n")
 	p("export GOCACHE=\"$PWD/.gocache\"\n")
-	p("%%{__go} test %%{go_test_flags_default} \"%%{go_import_path}/...\"\n")
+	if len(plan.Request.SkipTests) == 0 {
+		p("%%{__go} test %%{go_test_flags_default} \"%%{go_import_path}/...\"\n")
+	} else {
+		patterns := make([]string, 0, len(plan.Request.SkipTests))
+		for _, skip := range plan.Request.SkipTests {
+			prefix, recursive := strings.CutSuffix(skip, "/...")
+			pattern := regexp.QuoteMeta(prefix)
+			if recursive {
+				pattern += "(/.*)?"
+			}
+			patterns = append(patterns, pattern)
+		}
+		// Without package arguments, go test would test the build directory,
+		// which holds no package. grep exits 1 if every package is skipped.
+		// Skipped packages may lack dependencies, so list tolerates errors with
+		// -e; go test still reports those of the remaining packages.
+		p("packages=$(%%{__go} list -e \"%%{go_import_path}/...\")\n")
+		p("packages=$(echo \"$packages\" | grep -v -x -E '%s' || test $? -eq 1)\n", strings.Join(patterns, "|"))
+		p("if [ -n \"$packages\" ]; then\n")
+		p("  %%{__go} test %%{go_test_flags_default} $packages\n")
+		p("fi\n")
+	}
 	p("\n%%files\n%%license licenses/\n%%{go_sys_gopath}/%%{go_import_path}\n")
 	p("\n%%changelog\n%%autochangelog\n")
 	return b.Bytes(), nil
