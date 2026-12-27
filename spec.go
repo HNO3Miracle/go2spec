@@ -183,15 +183,17 @@ func writeSpec(dir, gopkg, openRuyiSrc, openRuyiLib, openRuyiProgram, version st
 	}
 
 	fmt.Fprintf(f, "BuildRequires:  go\n")
-	fmt.Fprintf(f, "BuildRequires:  go-rpm-macros\n")
-	// And other BuildRequires from dependencies
-	rpmBuildDeps := convertDependenciesToRPM(u.repoDeps, u.exactModules)
-	sort.Strings(rpmBuildDeps)
+	fmt.Fprintf(f, "BuildRequires:  go-rpm-macros >= %s\n", minGoRPMMacros)
+	// go-rpm-macros generates the dependencies from the imports. It cannot see
+	// that go.mod replaces a module, so name the replacements here.
+	rpmBuildDeps := convertDependenciesToRPM(u.replacedOnly(u.repoDeps), u.exactModules)
+	if len(rpmBuildDeps) > 0 {
+		fmt.Fprintf(f, "# Upstream replaces the original modules with these.\n")
+	}
 	for _, dep := range rpmBuildDeps {
 		fmt.Fprintf(f, "BuildRequires:  %s\n", dep)
 	}
-	rpmRuntimeDeps := convertDependenciesToRPM(u.repoRunDeps, u.exactModules)
-	sort.Strings(rpmRuntimeDeps)
+	rpmRuntimeDeps := convertDependenciesToRPM(u.replacedOnly(u.repoRunDeps), u.exactModules)
 
 	// For different package types, write different sections
 	switch pkgType {
@@ -222,6 +224,7 @@ func writeSpec(dir, gopkg, openRuyiSrc, openRuyiLib, openRuyiProgram, version st
 	fmt.Fprintf(f, "%s\n\n", strings.TrimRight(longdescription, "\n"))
 
 	writeRPMVendorRemoval(f, specVendorDirs(u.vendorDirs), pkgType != typeLibrary)
+	fmt.Fprintf(f, "%s", generateBuildRequiresSection)
 
 	// %files
 	writeRPMFilesSection(f, openRuyiSrc, openRuyiLib, openRuyiProgram, pkgType, metadata.assetFiles)
@@ -231,6 +234,25 @@ func writeSpec(dir, gopkg, openRuyiSrc, openRuyiLib, openRuyiProgram, version st
 	fmt.Fprintf(f, "%%autochangelog\n\n")
 
 	return nil
+}
+
+// minGoRPMMacros is the first go-rpm-macros version that generates go(...)
+// BuildRequires and Requires.
+const minGoRPMMacros = "0.5"
+
+// This macro of go-rpm-macros expands to a %generate_buildrequires section. The
+// Open Build Service recognizes the line by the beginning of its name.
+const generateBuildRequiresSection = "%generate_buildrequires_go\n\n"
+
+// replacedOnly returns the dependencies that are replacement paths.
+func (u *upstream) replacedOnly(deps []string) []string {
+	var out []string
+	for _, dep := range deps {
+		if u.replacedDeps[dep] {
+			out = append(out, dep)
+		}
+	}
+	return out
 }
 
 // specVendorDirs returns the vendor directories to remove in the spec, as

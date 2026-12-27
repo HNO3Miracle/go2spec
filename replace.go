@@ -32,6 +32,8 @@ func moduleGraphEnv() []string {
 }
 
 type moduleReplacements struct {
+	// applied holds the replacement paths that imports were mapped to.
+	applied          map[string]bool
 	replacements     map[string]string // supported replacement target module paths
 	unsupported      map[string]error  // why a replacement cannot be represented
 	replacementPaths []string          // paths that may affect packages with unknown ownership
@@ -157,6 +159,10 @@ func (g *moduleReplacements) applyToDependencies(deps map[string]bool, packageOw
 			if repl, ok := g.replacements[owner]; ok {
 				mapped[repl] = true
 				exactModules[repl] = true
+				if g.applied == nil {
+					g.applied = make(map[string]bool)
+				}
+				g.applied[repl] = true
 				continue
 			}
 			if g.hasReplacedAncestor(owner) {

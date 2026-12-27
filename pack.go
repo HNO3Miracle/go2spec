@@ -54,8 +54,10 @@ type upstream struct {
 	packageName  string          // package name from pkgsite or the downloaded source
 	autoProvides bool            // whether go-rpm-macros generates go(importPath) from the source
 	vendorDirs   []string        // all vendor sub directories, relative to the repo directory
+	nestedDirs   []string        // directories with a go.mod of another module, relative to the repo directory
 	repoDeps     []string        // all non-stdlib imports needed for build or tests
 	repoRunDeps  []string        // non-stdlib imports needed by normal builds, excluding test-only imports
+	replacedDeps map[string]bool // replacement paths among them, which go-rpm-macros cannot derive from imports
 	repoTestDeps []string        // non-stdlib imports needed only by tests
 	exactModules map[string]bool // resolved module capability paths preserved verbatim in RPM deps
 	hasGodeps    bool            // whether the Godeps/_workspace directory exists
@@ -81,6 +83,7 @@ type packOptions struct {
 	providesPath       string
 	conflicts          []string
 	repoURL            string
+	depsFile           string
 }
 
 func passthroughEnv() []string {
@@ -800,6 +803,9 @@ func (u *upstream) findDependencies(gopath, repo string) error {
 	if err := replaces.applyToDependencies(testDeps, packageOwners, importPath, exactModules); err != nil {
 		return err
 	}
+	if replaces != nil {
+		u.replacedDeps = replaces.applied
+	}
 	// Plain projects without replace or nested modules keep exactModules unset.
 	if replaces != nil || len(exactModules) > 0 {
 		u.exactModules = exactModules
@@ -936,6 +942,11 @@ func makeUpstreamSourceTarball(requestedPath, revision string, forcePrerelease b
 				return nil, fmt.Errorf("remove all: %w", err)
 			}
 		}
+	}
+
+	u.nestedDirs, err = findNestedModules(repoDir, requestedPath)
+	if err != nil {
+		return nil, fmt.Errorf("find nested modules: %w", err)
 	}
 
 	if _, err := os.Stat(filepath.Join(repoDir, "Godeps", "_workspace")); !os.IsNotExist(err) {
@@ -1246,6 +1257,9 @@ func mainPack(args []string, usage func()) int {
 	var combineSkipVet bool
 	flagSet.BoolVar(&combineSkipVet, "skip_vet", false, "Run %check of -combine without the go vet checks of go test, for upstream code that go vet rejects")
 
+	var depsFile string
+	flagSet.StringVar(&depsFile, "write_deps", "", "Also write the go(...) dependencies, which the build generates, to this new file for repo-query --spec")
+
 	// Actual pack starts here
 
 	// Parse flags
@@ -1256,6 +1270,16 @@ func mainPack(args []string, usage func()) int {
 
 	visited := make(map[string]bool)
 	flagSet.Visit(func(f *flag.Flag) { visited[f.Name] = true })
+	if visited["write_deps"] {
+		if listFile != "" || !visited["combine"] && flagSet.NArg() != 1 {
+			log.Print("-write_deps requires exactly one package argument or -combine and cannot be used with -list")
+			return 1
+		}
+		if err := checkNewDepsFile(depsFile); err != nil {
+			log.Print(err)
+			return 1
+		}
+	}
 	if visited["combine"] {
 		for _, name := range []string{"git_revision", "force_prerelease", "list", "program_package_name", "allow_unknown_hoster", "provides", "repo_url", "conflicts"} {
 			if visited[name] {
@@ -1286,6 +1310,7 @@ func mainPack(args []string, usage func()) int {
 		}
 		req.SkipTests = combineSkipTests
 		req.SkipVet = combineSkipVet
+		req.DepsFile = depsFile
 		dir, err := os.Getwd()
 		if err != nil {
 			log.Print(err)
@@ -1387,6 +1412,7 @@ func mainPack(args []string, usage func()) int {
 		providesPath:       providesPath,
 		repoURL:            repoURL,
 		conflicts:          conflicts,
+		depsFile:           depsFile,
 	}
 
 	// Now we verify that all packages are valid
@@ -1716,6 +1742,18 @@ func packPackage(gopkg, gitRevision string, opts packOptions, prepared *upstream
 		pkgType, u, opts.providesPath, opts.conflicts, opts.repoURL != ""); err != nil {
 		_ = os.Remove(orig)
 		return fmt.Errorf("create spec file: %w", err)
+	}
+	if len(u.nestedDirs) > 0 {
+		log.Printf("WARNING: The source contains other Go modules in %s. The build also generates dependencies for their packages, which -write_deps does not list. If they are not needed, exclude them with go_test_exclude_glob and %%exclude in %%files.", strings.Join(u.nestedDirs, ", "))
+	}
+	if opts.depsFile != "" {
+		runDeps := u.repoRunDeps
+		if pkgType == typeProgram {
+			runDeps = nil // programs contain their dependencies
+		}
+		if err := writeDepsFile(opts.depsFile, openRuyiSrc, u.repoDeps, runDeps); err != nil {
+			return fmt.Errorf("write dependencies: %w", err)
+		}
 	}
 
 	log.Println("Done!")

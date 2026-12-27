@@ -34,10 +34,10 @@ macro_version=$(rpm -q --qf '%{VERSION}' go-rpm-macros) || blocked 'cannot ident
 [[ "$macro_version" =~ ^[A-Za-z0-9._+~^]+$ ]] || blocked 'unsupported RPM version text'
 # Only the checked literal version is inserted into this constant Lua expression;
 # no spec text, RPM macros from a source tree, or arbitrary Lua is evaluated.
-comparison=$(rpm --eval "%{lua:print(rpm.vercmp('$macro_version', '0.4'))}") || blocked 'native RPM version comparison failed'
+comparison=$(rpm --eval "%{lua:print(rpm.vercmp('$macro_version', '0.5'))}") || blocked 'native RPM version comparison failed'
 case "$comparison" in
     0|1) ;;
-    -1) blocked 'installed macros do not satisfy go-rpm-macros >= 0.4' ;;
+    -1) blocked 'installed macros do not satisfy go-rpm-macros >= 0.5' ;;
     *) blocked 'cannot compare the installed macro version with native RPM' ;;
 esac
 rpm -V go-rpm-macros || blocked 'installed macro files differ from their RPM; use a clean build environment'
