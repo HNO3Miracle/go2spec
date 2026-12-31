@@ -11,6 +11,7 @@ import (
 	"fmt"
 	"io"
 	"log"
+	"maps"
 	"net/http"
 	"net/url"
 	"os"
@@ -706,11 +707,59 @@ func (u *upstream) findDependencies(gopath, repo string) error {
 		return err
 	}
 
-	args := []string{"list", "-e", "-json"}
-	env := moduleGraphEnv()
+	runtimeDeps := make(map[string]bool)
+	testDeps := make(map[string]bool)
+	exactModules := make(map[string]bool)
+	// A noarch package serves all architectures, so go-rpm-macros uses the union
+	// of their dependencies. The host may be neither of them.
+	for _, arch := range dependencyArchitectures {
+		runtime, tests, packageOwners, err := u.listImports(repoDir, pattern, arch, replaces != nil)
+		if err != nil {
+			return err
+		}
+		if replaces == nil {
+			// No -deps listing is available; look up the owners of imports that
+			// share the root module's path prefix.
+			packageOwners, err = resolveRootPrefixOwners(repoDir, importPath, arch, runtime, tests)
+			if err != nil {
+				return err
+			}
+		}
+		if err := replaces.applyToDependencies(runtime, packageOwners, importPath, exactModules); err != nil {
+			return err
+		}
+		if err := replaces.applyToDependencies(tests, packageOwners, importPath, exactModules); err != nil {
+			return err
+		}
+		maps.Copy(runtimeDeps, runtime)
+		maps.Copy(testDeps, tests)
+	}
 	if replaces != nil {
+		u.replacedDeps = replaces.applied
+	}
+	// Plain projects without replace or nested modules keep exactModules unset.
+	if replaces != nil || len(exactModules) > 0 {
+		u.exactModules = exactModules
+	}
+
+	u.setRepoDependencies(runtimeDeps, testDeps)
+
+	return nil
+}
+
+// dependencyArchitectures are the architectures that go-rpm-macros resolves
+// dependencies for.
+var dependencyArchitectures = []string{"amd64", "riscv64"}
+
+// listImports returns the packages outside the standard library that the
+// packages in repoDir and their tests import on arch. With withOwners, it also
+// returns the module path of every package in the dependency graph.
+func (u *upstream) listImports(repoDir, pattern, arch string, withOwners bool) (runtime, tests map[string]bool, packageOwners map[string]string, err error) {
+	args := []string{"list", "-e", "-json"}
+	if withOwners {
 		args = []string{"list", "-e", "-deps", "-test", "-json"}
 	}
+	env := architectureEnv(arch)
 	// Imports are never filtered by the root import path prefix here: a nested
 	// module released on its own shares that prefix. Ownership decides below.
 	const dependencyRoot = ""
@@ -730,13 +779,13 @@ func (u *upstream) findDependencies(gopath, repo string) error {
 		cmd.Stderr = os.Stderr
 		out, err = cmd.Output()
 		if err != nil {
-			return fmt.Errorf("go list dependencies: %q: %w", cmd.Args, err)
+			return nil, nil, nil, fmt.Errorf("go list dependencies: %q: %w", cmd.Args, err)
 		}
 	}
 
-	runtimeDeps := make(map[string]bool)
-	testDeps := make(map[string]bool)
-	packageOwners := make(map[string]string)
+	runtime = make(map[string]bool)
+	tests = make(map[string]bool)
+	packageOwners = make(map[string]string)
 	dec := json.NewDecoder(bytes.NewReader(out))
 	for {
 		var pkg goListPackage
@@ -745,9 +794,9 @@ func (u *upstream) findDependencies(gopath, repo string) error {
 			break
 		}
 		if err != nil {
-			return fmt.Errorf("decode go list dependency output: %w", err)
+			return nil, nil, nil, fmt.Errorf("decode go list dependency output: %w", err)
 		}
-		if replaces != nil {
+		if withOwners {
 			if pkg.Module != nil && pkg.ImportPath != "" {
 				packageOwners[moduleSelectionCanonicalImportPath(pkg.ImportPath)] = pkg.Module.Path
 			}
@@ -758,62 +807,35 @@ func (u *upstream) findDependencies(gopath, repo string) error {
 			}
 		}
 		if pkg.Error != nil && pkg.Error.Err != "" {
-			log.Printf("WARNING: go list reported package load error for %q: %s\n", pkg.ImportPath, pkg.Error.Err)
+			log.Printf("WARNING: go list reported package load error for %q on %s: %s\n", pkg.ImportPath, arch, pkg.Error.Err)
 		}
-		if u.importPath != "" && pkg.ImportPath == u.importPath {
+		if u.importPath != "" && pkg.ImportPath == u.importPath && pkg.Name != "" {
 			u.packageName = pkg.Name
 		}
-		addGoDependencies(runtimeDeps, dependencyRoot, pkg.Imports)
-		addGoDependencies(testDeps, dependencyRoot, pkg.TestImports)
-		addGoDependencies(testDeps, dependencyRoot, pkg.XTestImports)
+		addGoDependencies(runtime, dependencyRoot, pkg.Imports)
+		addGoDependencies(tests, dependencyRoot, pkg.TestImports)
+		addGoDependencies(tests, dependencyRoot, pkg.XTestImports)
 	}
 
-	if len(runtimeDeps) == 0 && len(testDeps) == 0 {
-		return nil
+	if len(runtime) == 0 && len(tests) == 0 {
+		return runtime, tests, packageOwners, nil
 	}
 
 	// Remove all packages which are in the standard lib.
 	cmd = exec.Command("go", "list", "std")
 	cmd.Stderr = os.Stderr
-	cmd.Env = passthroughEnv()
+	cmd.Env = env
 
 	out, err = cmd.Output()
 	if err != nil {
-		return fmt.Errorf("go list std: (args: %v): %w", cmd.Args, err)
+		return nil, nil, nil, fmt.Errorf("go list std: (args: %v): %w", cmd.Args, err)
 	}
 
 	for _, line := range strings.Split(strings.TrimSpace(string(out)), "\n") {
-		delete(runtimeDeps, line)
-		delete(testDeps, line)
+		delete(runtime, line)
+		delete(tests, line)
 	}
-
-	if replaces == nil {
-		// No -deps listing is available; look up the owners of imports that
-		// share the root module's path prefix.
-		owners, err := resolveRootPrefixOwners(repoDir, importPath, runtimeDeps, testDeps)
-		if err != nil {
-			return err
-		}
-		packageOwners = owners
-	}
-	exactModules := make(map[string]bool)
-	if err := replaces.applyToDependencies(runtimeDeps, packageOwners, importPath, exactModules); err != nil {
-		return err
-	}
-	if err := replaces.applyToDependencies(testDeps, packageOwners, importPath, exactModules); err != nil {
-		return err
-	}
-	if replaces != nil {
-		u.replacedDeps = replaces.applied
-	}
-	// Plain projects without replace or nested modules keep exactModules unset.
-	if replaces != nil || len(exactModules) > 0 {
-		u.exactModules = exactModules
-	}
-
-	u.setRepoDependencies(runtimeDeps, testDeps)
-
-	return nil
+	return runtime, tests, packageOwners, nil
 }
 
 // gitFallbackRepoPath derives the repository path to clone for requestedPath

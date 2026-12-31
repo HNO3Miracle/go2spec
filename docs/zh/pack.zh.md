@@ -141,6 +141,8 @@ go2spec repo-query --distro openruyi --arch x86_64 \
   --repository https://repo.build.openruyi.cn/openruyi/x86_64/ --spec mem.deps
 ```
 
+文件里是 x86_64 和 riscv64 两个架构依赖的并集，因为 go-rpm-macros 也按并集生成，所以同一个文件可以配合任一 `--arch` 使用。
+
 该文件必须尚不存在。它只供 `repo-query` 读取，不要提交，也不要把里面的内容抄进 spec。该选项只能用于单个包或 `-combine`，不能与 `-list` 一起使用。
 
 构建时会扫描源码里的所有 package，包括子目录中带有自己 `go.mod` 的其他 module。该文件不列出它们的依赖，所以 `pack` 会对这样的目录给出警告。如果 openRuyi 不需要它们，应当在测试和打包时都排除，它们的依赖也就不会再生成。以 `github.com/spf13/viper` 的 `remote` 为例：

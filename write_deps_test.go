@@ -49,6 +49,36 @@ func TestWriteDepsFile(t *testing.T) {
 	}
 }
 
+// go-rpm-macros uses the union of both architectures, whatever the host is.
+func TestFindDependenciesAllArchitectures(t *testing.T) {
+	setOfflineGoHome(t)
+	gopath := t.TempDir()
+	const root = "example.org/mono"
+	for name, content := range map[string]string{
+		"go.mod":                  "module " + root + "\n\ngo 1.24\n",
+		"mono.go":                 "package mono\nimport _ \"example.org/common/sub\"\n",
+		"backend_amd64.go":        "package mono\nimport _ \"example.org/amd64/sub\"\n",
+		"backend_riscv64.go":      "package mono\nimport _ \"example.org/riscv64/sub\"\n",
+		"backend_arm64.go":        "package mono\nimport _ \"example.org/arm64\"\n",
+		"backend_windows.go":      "package mono\nimport _ \"example.org/windows\"\n",
+		"cgo.go":                  "package mono\nimport \"C\"\nimport _ \"example.org/cgo\"\n",
+		"backend_riscv64_test.go": "package mono\nimport _ \"example.org/test\"\n",
+		"onlyriscv/x_riscv64.go":  "package onlyriscv\nimport _ \"example.org/only\"\n",
+	} {
+		aggregateWriteFile(t, filepath.Join(gopath, "src", root, name), []byte(content))
+	}
+	u := &upstream{modulePath: root}
+	if err := u.findDependencies(gopath, root); err != nil {
+		t.Fatal(err)
+	}
+	build, runtime := u.repoDeps, u.repoRunDeps
+	wantRuntime := []string{"example.org/amd64/sub", "example.org/cgo", "example.org/common/sub", "example.org/only", "example.org/riscv64/sub"}
+	wantBuild := append(slices.Clone(wantRuntime), "example.org/test")
+	if !slices.Equal(build, wantBuild) || !slices.Equal(runtime, wantRuntime) {
+		t.Fatalf("build=%q runtime=%q, want %q and %q", build, runtime, wantBuild, wantRuntime)
+	}
+}
+
 func TestWriteDepsCombine(t *testing.T) {
 	req, proxy := aggregateFixture(t)
 	aggregateProxyModule(t, proxy, req.Modules[0], map[string]string{

@@ -156,6 +156,9 @@ go2spec repo-query --distro openruyi --arch x86_64 \
   --repository https://repo.build.openruyi.cn/openruyi/x86_64/ --spec mem.deps
 ```
 
+The file lists the dependencies of x86_64 and riscv64 together, because go-rpm-macros generates
+the union for both, so one file works for either `--arch`.
+
 The file must not exist yet. It is only an input for `repo-query`; do not commit it or copy its
 lines into the spec. The option needs exactly one package or `-combine`, and does not work with
 `-list`.

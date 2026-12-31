@@ -31,6 +31,12 @@ func moduleGraphEnv() []string {
 	return append(passthroughEnv(), "GOWORK=off")
 }
 
+// architectureEnv is moduleGraphEnv for a build on linux/arch, with the same
+// settings as go-rpm-macros.
+func architectureEnv(arch string) []string {
+	return append(moduleGraphEnv(), "GOOS=linux", "GOARCH="+arch, "CGO_ENABLED=1")
+}
+
 type moduleReplacements struct {
 	// applied holds the replacement paths that imports were mapped to.
 	applied          map[string]bool
@@ -200,11 +206,11 @@ func (g *moduleReplacements) applyToDependencies(deps map[string]bool, packageOw
 }
 
 // resolveRootPrefixOwners asks the Go command which module provides each
-// import whose path starts with the root module path. It is only needed when
-// go.mod has no replace directives (otherwise the -deps listing already holds
-// the owners), and it keeps ordinary projects, with no such imports, from
+// import whose path starts with the root module path on arch. It is only needed
+// when go.mod has no replace directives (otherwise the -deps listing already
+// holds the owners), and it keeps ordinary projects, with no such imports, from
 // running any extra command.
-func resolveRootPrefixOwners(repoDir, root string, deps ...map[string]bool) (map[string]string, error) {
+func resolveRootPrefixOwners(repoDir, root, arch string, deps ...map[string]bool) (map[string]string, error) {
 	seen := make(map[string]bool)
 	var candidates []string
 	for _, set := range deps {
@@ -223,7 +229,7 @@ func resolveRootPrefixOwners(repoDir, root string, deps ...map[string]bool) (map
 	slices.Sort(candidates)
 	cmd := exec.Command("go", append([]string{"list", "-e", "-json", "--"}, candidates...)...)
 	cmd.Dir = repoDir
-	cmd.Env = moduleGraphEnv()
+	cmd.Env = architectureEnv(arch)
 	cmd.Stderr = os.Stderr
 	out, err := cmd.Output()
 	if err != nil {
