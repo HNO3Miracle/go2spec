@@ -400,7 +400,7 @@ func TestWriteSpecCustomProvidesPreservesImportIdentity(t *testing.T) {
 				"%{go_sys_gopath}/%{go_import_path}\n",
 				"Source0:        https://github.com/yeongaori/discordgo-fork/archive/v0.29.0.tar.gz#/%{_name}-%{version}.tar.gz\n",
 				"BuildRequires:  go-rpm-macros >= " + minGoRPMMacros + "\n",
-				"\n\n%generate_buildrequires_go\n\n%files",
+				"\n\n%generate_buildrequires_go\n\n%",
 			} {
 				if !strings.Contains(got, field) {
 					t.Errorf("missing spec field %q", field)

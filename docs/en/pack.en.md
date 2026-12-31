@@ -148,6 +148,12 @@ A generated spec does not list the `go(...)` dependencies. It contains one line,
 `Requires` from the imports during the build. The Open Build Service recognizes the line by the
 beginning of its name, so do not hide it in another macro.
 
+`Requires` come from the `.goipath` files that go-rpm-macros writes when it installs the library.
+`library+program` and `program+library` specs therefore install the source with
+`%buildsystem_golangmodules_install` in `%install -a`. If you replace that section, keep the macro:
+a plain `cp` loses the `Requires`. Building a program that is not in the top directory of the source
+still needs a manual `%build`.
+
 Use `-write_deps` to check before the build whether the target repository has these packages:
 
 ```bash

@@ -133,6 +133,8 @@ go2spec pack -type library -provides github.com/yeongaori/discordgo-fork github.
 
 生成的 spec 不再列出 `go(...)` 依赖，只有一行 `%generate_buildrequires_go`，由 go-rpm-macros 0.5 及以上版本在构建时根据 import 生成 `BuildRequires` 和 `Requires`。OBS 靠这一行开头的名字识别它，不要把它包进别的宏里。
 
+`Requires` 来自 go-rpm-macros 安装库时写出的 `.goipath` 文件。所以 `library+program` 和 `program+library` 的 spec 会在 `%install -a` 中用 `%buildsystem_golangmodules_install` 安装源码。如果要改写这一段，请保留这个宏，只用 `cp` 复制会丢失 `Requires`。程序不在源码顶层目录时，仍需手写 `%build`。
+
 如果想在构建前检查目标仓库是否已有这些包，可以使用 `-write_deps`：
 
 ```bash

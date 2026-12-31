@@ -225,6 +225,9 @@ func writeSpec(dir, gopkg, openRuyiSrc, openRuyiLib, openRuyiProgram, version st
 
 	writeRPMVendorRemoval(f, specVendorDirs(u.vendorDirs), pkgType != typeLibrary)
 	fmt.Fprintf(f, "%s", generateBuildRequiresSection)
+	if pkgType == typeLibraryProgram || pkgType == typeProgramLibrary {
+		fmt.Fprintf(f, "%s", installLibrarySection)
+	}
 
 	// %files
 	writeRPMFilesSection(f, openRuyiSrc, openRuyiLib, openRuyiProgram, pkgType, metadata.assetFiles)
@@ -243,6 +246,16 @@ const minGoRPMMacros = "0.5"
 // This macro of go-rpm-macros expands to a %generate_buildrequires section. The
 // Open Build Service recognizes the line by the beginning of its name.
 const generateBuildRequiresSection = "%generate_buildrequires_go\n\n"
+
+// BuildSystem golang installs only the program. This macro installs the library
+// source as well and writes the .goipath files that go-rpm-macros generates its
+// Provides and Requires from.
+const installLibrarySection = `%install -a
+# The program is already installed; keep it out of the library source.
+rm -f %{_name}
+%buildsystem_golangmodules_install
+
+`
 
 // replacedOnly returns the dependencies that are replacement paths.
 func (u *upstream) replacedOnly(deps []string) []string {
