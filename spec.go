@@ -134,6 +134,24 @@ func writeSpec(dir, gopkg, openRuyiSrc, openRuyiLib, openRuyiProgram, version st
 	}
 	fmt.Fprintf(f, "\n")
 
+	// A library with a custom capability, such as a fork, must not provide the
+	// original path as well, or it is ambiguous which package satisfies it.
+	customProvides := pkgType != typeProgram && providesPath != "" && providesPath != importPath
+	excludedRequires := u.replacedRegs
+	if len(excludedRequires) > 0 {
+		fmt.Fprintf(f, "# Upstream replaces these modules in go.mod. Imports still name the original paths.\n")
+	}
+	if customProvides {
+		own := capabilityRegexp(importPath) + "[/)]"
+		fmt.Fprintf(f, "# Provide only the path below, not the import path that other packages may own.\n")
+		fmt.Fprintf(f, "%%global __provides_exclude %s\n", capabilityFilter([]string{own}))
+		// Its packages import each other by the path that is no longer provided.
+		excludedRequires = append(slices.Clone(excludedRequires), own)
+	}
+	if len(excludedRequires) > 0 {
+		fmt.Fprintf(f, "%%global __requires_exclude %s\n\n", capabilityFilter(excludedRequires))
+	}
+
 	// Header
 	fmt.Fprintf(f, "Name:           %s\n", openRuyiSrc)
 
@@ -193,7 +211,16 @@ func writeSpec(dir, gopkg, openRuyiSrc, openRuyiLib, openRuyiProgram, version st
 	for _, dep := range rpmBuildDeps {
 		fmt.Fprintf(f, "BuildRequires:  %s\n", dep)
 	}
-	rpmRuntimeDeps := convertDependenciesToRPM(u.replacedOnly(u.repoRunDeps), u.exactModules)
+	staticRunDeps := u.replacedOnly(u.repoRunDeps)
+	if customProvides {
+		// __requires_exclude also drops modules released separately below importPath.
+		for _, dep := range u.repoRunDeps {
+			if importWithin(dep, importPath) && !slices.Contains(staticRunDeps, dep) {
+				staticRunDeps = append(staticRunDeps, dep)
+			}
+		}
+	}
+	rpmRuntimeDeps := convertDependenciesToRPM(staticRunDeps, u.exactModules)
 
 	// For different package types, write different sections
 	switch pkgType {
@@ -224,7 +251,11 @@ func writeSpec(dir, gopkg, openRuyiSrc, openRuyiLib, openRuyiProgram, version st
 	fmt.Fprintf(f, "%s\n\n", strings.TrimRight(longdescription, "\n"))
 
 	writeRPMVendorRemoval(f, specVendorDirs(u.vendorDirs), pkgType != typeLibrary)
-	fmt.Fprintf(f, "%s", generateBuildRequiresSection)
+	if len(u.replacedRegs) > 0 {
+		fmt.Fprintf(f, filteredBuildRequiresSection, capabilityFilter(u.replacedRegs))
+	} else {
+		fmt.Fprintf(f, "%s", generateBuildRequiresSection)
+	}
 	if pkgType == typeLibraryProgram || pkgType == typeProgramLibrary {
 		fmt.Fprintf(f, "%s", installLibrarySection)
 	}
@@ -246,6 +277,23 @@ const minGoRPMMacros = "0.5"
 // This macro of go-rpm-macros expands to a %generate_buildrequires section. The
 // Open Build Service recognizes the line by the beginning of its name.
 const generateBuildRequiresSection = "%generate_buildrequires_go\n\n"
+
+// filteredBuildRequiresSection drops the original paths of replaced modules.
+// pipefail keeps a failure of the generator visible.
+const filteredBuildRequiresSection = `%%generate_buildrequires
+set -o pipefail
+%%{go_generate_buildrequires} | sed -E '\@%s@d'
+
+`
+
+// capabilityFilter joins patterns for go(...) capabilities into one extended
+// regular expression.
+func capabilityFilter(patterns []string) string {
+	if len(patterns) == 1 {
+		return "^go[(]" + patterns[0]
+	}
+	return "^go[(](" + strings.Join(patterns, "|") + ")"
+}
 
 // BuildSystem golang installs only the program. This macro installs the library
 // source as well and writes the .goipath files that go-rpm-macros generates its

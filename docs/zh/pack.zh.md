@@ -100,7 +100,8 @@ RPM 的 `Version:` 由所打包的 Git revision 决定：
 
 `-provides` 接受一个 Go import path，不包含 `go(...)` 或版本，并为它写出
 `Provides: go(...) = %{version}`。源码中的 module 声明、Go imports、`go_import_path`、
-安装路径和 RPM 包名保持原有行为，宏仍会生成原路径的 Provides。
+安装路径和 RPM 包名保持原有行为。spec 会用 `__provides_exclude` 去掉宏生成的原路径 Provides，
+只留下指定的路径，这样 Fork 和原包不会同时满足同一个 `go(...)`。
 
 例如，为公开项目 DiscordGo 声明一个自定义 RPM capability：
 
@@ -159,7 +160,7 @@ go2spec repo-query --distro openruyi --arch x86_64 \
 
 ## Go Module `replace` 解析
 
-当上游项目的 `go.mod` 含有实际生效的远程 `replace` 指令时，`pack` 会将被替换模块及其子包的依赖映射为替换目标对应的 `go(...)` capability，写入 `BuildRequires:` 和适用的 `Requires:`。这些行仍会写在 spec 里，因为 go-rpm-macros 从 import 中看不出替换关系。
+当上游项目的 `go.mod` 含有实际生效的远程 `replace` 指令时，`pack` 会将被替换模块及其子包的依赖映射为替换目标对应的 `go(...)` capability，写入 `BuildRequires:` 和适用的 `Requires:`。这些行仍会写在 spec 里，因为 go-rpm-macros 从 import 中看不出替换关系。它生成的仍是原路径，所以 spec 会把原路径过滤掉：`%generate_buildrequires` 一段过滤 `BuildRequires`，`__requires_exclude` 过滤 `Requires`。
 
 支持范围：
 

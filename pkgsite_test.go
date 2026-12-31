@@ -390,6 +390,15 @@ func TestWriteSpecCustomProvidesPreservesImportIdentity(t *testing.T) {
 			if strings.Count(baseline, oldProvides) != 1 || strings.Count(got, newProvides) != 1 {
 				t.Fatal("expected exactly one default or custom library capability")
 			}
+			// Only the custom path is provided, so packages that need the original
+			// one do not have a choice between two providers.
+			const filters = "# Provide only the path below, not the import path that other packages may own.\n" +
+				"%global __provides_exclude ^go[(]github[.]com/bwmarrin/discordgo[/)]\n" +
+				"%global __requires_exclude ^go[(]github[.]com/bwmarrin/discordgo[/)]\n\n"
+			if strings.Contains(baseline, "_exclude ") || !strings.Contains(got, "\n\n"+filters+"Name:") {
+				t.Fatalf("original Provides are filtered without -provides or kept with it:\n%s", got)
+			}
+			got = strings.Replace(got, filters, "", 1)
 			if want := strings.Replace(baseline, oldProvides, newProvides, 1); got != want {
 				t.Fatalf("custom Provides changed other spec fields:\n%s", got)
 			}

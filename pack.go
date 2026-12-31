@@ -59,6 +59,7 @@ type upstream struct {
 	repoDeps     []string        // all non-stdlib imports needed for build or tests
 	repoRunDeps  []string        // non-stdlib imports needed by normal builds, excluding test-only imports
 	replacedDeps map[string]bool // replacement paths among them, which go-rpm-macros cannot derive from imports
+	replacedRegs []string        // patterns of the generated capabilities that replacedDeps stand for
 	repoTestDeps []string        // non-stdlib imports needed only by tests
 	exactModules map[string]bool // resolved module capability paths preserved verbatim in RPM deps
 	hasGodeps    bool            // whether the Godeps/_workspace directory exists
@@ -736,6 +737,7 @@ func (u *upstream) findDependencies(gopath, repo string) error {
 	}
 	if replaces != nil {
 		u.replacedDeps = replaces.applied
+		u.replacedRegs = replaces.originalImports(importPath)
 	}
 	// Plain projects without replace or nested modules keep exactModules unset.
 	if replaces != nil || len(exactModules) > 0 {

@@ -103,8 +103,9 @@ and always have a handwritten `Provides`.
 
 `-provides` accepts a Go import path without `go(...)` or a version, and writes
 `Provides: go(...) = %{version}` for it. Source module declarations, Go imports,
-`go_import_path`, installation paths and RPM names keep their existing behavior, and
-the macro still generates the original paths.
+`go_import_path`, installation paths and RPM names keep their existing behavior. The spec
+drops the generated Provides of the original paths with `__provides_exclude`, so that a fork and
+the original package do not both satisfy the same `go(...)`.
 
 For example, assign a custom RPM capability to the public DiscordGo project:
 
@@ -188,7 +189,9 @@ When the upstream `go.mod` contains active remote `replace` directives, `pack`
 maps imports from the replaced module (including subpackages) to the
 replacement module's `go(...)` capability in `BuildRequires:` and, where
 applicable, `Requires:`. These lines are still written to the spec, because
-go-rpm-macros cannot see the replacement in the imports.
+go-rpm-macros cannot see the replacement in the imports. It still generates the original
+paths, so the spec filters them: the `%generate_buildrequires` section for `BuildRequires`, and
+`__requires_exclude` for `Requires`.
 
 Supported scope:
 

@@ -8,6 +8,7 @@ import (
 	"io"
 	"io/fs"
 	"log"
+	"maps"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -39,7 +40,9 @@ func architectureEnv(arch string) []string {
 
 type moduleReplacements struct {
 	// applied holds the replacement paths that imports were mapped to.
-	applied          map[string]bool
+	applied map[string]bool
+	// owners holds the module path of every import outside the root module.
+	owners           map[string]string
 	replacements     map[string]string // supported replacement target module paths
 	unsupported      map[string]error  // why a replacement cannot be represented
 	replacementPaths []string          // paths that may affect packages with unknown ownership
@@ -152,12 +155,17 @@ func (g *moduleReplacements) applyToDependencies(deps map[string]bool, packageOw
 		g = &moduleReplacements{}
 	}
 	mapped := make(map[string]bool, len(deps))
+	if g.owners == nil {
+		g.owners = make(map[string]string)
+	}
 	for dep := range deps {
+		imported := dep
 		dep = moduleSelectionCanonicalImportPath(dep)
 		owner := packageOwners[dep]
 		if owner == root {
 			continue
 		}
+		g.owners[imported] = owner
 		if owner != "" {
 			if err := g.unsupported[owner]; err != nil {
 				return fmt.Errorf("imported package %q: %w", dep, err)
@@ -203,6 +211,38 @@ func (g *moduleReplacements) applyToDependencies(deps map[string]bool, packageOw
 		deps[dep] = true
 	}
 	return nil
+}
+
+// originalImports returns regular expressions for the end of "go(" capabilities
+// that go-rpm-macros generates from imports of modules replaced by another
+// module. An expression covers the whole module unless other modules, root
+// included, have paths below it; then it covers only the imported packages.
+func (g *moduleReplacements) originalImports(root string) []string {
+	if g == nil {
+		return nil
+	}
+	set := make(map[string]bool)
+	for dep, owner := range g.owners {
+		if repl, ok := g.replacements[owner]; !ok || repl == owner {
+			continue
+		}
+		shared := importWithin(root, owner)
+		for other, otherOwner := range g.owners {
+			shared = shared || otherOwner != owner && importWithin(other, owner)
+		}
+		if shared {
+			set[capabilityRegexp(dep)+"[)]"] = true
+		} else {
+			set[capabilityRegexp(owner)+"[/)]"] = true
+		}
+	}
+	return slices.Sorted(maps.Keys(set))
+}
+
+// capabilityRegexp quotes an import path with bracket expressions, because RPM
+// macros consume backslashes.
+func capabilityRegexp(importPath string) string {
+	return strings.NewReplacer(".", "[.]", "+", "[+]").Replace(importPath)
 }
 
 // resolveRootPrefixOwners asks the Go command which module provides each
